@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm run install:all
+
+      - name: Build frontend
+        run: npm --prefix frontend run build
+
+      - name: Start backend and verify it responds
+        run: |
+          npm --prefix backend run start > /tmp/cyberguard-backend.log 2>&1 &
+          for i in {1..20}; do
+            if curl -sf http://127.0.0.1:4000/ > /tmp/cyberguard-response.json; then
+              break
+            fi
+            sleep 2
+          done
+          cat /tmp/cyberguard-response.json
+          curl -sf http://127.0.0.1:4000/ >/dev/null
