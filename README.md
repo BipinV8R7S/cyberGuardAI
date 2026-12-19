@@ -34,7 +34,7 @@ All dashboard panels are backed by working API endpoints — nothing is faked.
   - Temporary account lock, and automatic lock after 5 failed sign-ins
   - Per-account activity log
 - **Fraud transaction scanner** — scores a transaction with the trained ML models (Random Forest, XGBoost, Isolation Forest) and returns a block/review/approve verdict.
-- **Cyber forensics (spyware IOC scan)** — scans device logs for **indicators of compromise** of mercenary spyware (Pegasus, Predator). This is detection only: it matches public IOCs published by Amnesty International's Security Lab and the Citizen Lab — the same kind of data the open-source [Mobile Verification Toolkit (MVT)](https://github.com/mvt-project/mvt) uses — against log text. It contains no spyware or exploit code.
+- **Cyber forensics (spyware IOC scan + incident response)** — scans device logs for **indicators of compromise** of mercenary spyware (Pegasus, Predator), then, if a device is compromised, **traces the attack back** (reconstructs a timeline, estimates confidence and first/last-seen, and infers the likely delivery vector) and produces a phased **Contain → Eradicate → Recover → Harden** response plan to remove the spyware and defend against re-infection. This is entirely defensive: it matches public IOCs published by Amnesty International's Security Lab and the Citizen Lab — the same kind of data the open-source [Mobile Verification Toolkit (MVT)](https://github.com/mvt-project/mvt) uses — and the remediation steps follow published guidance (Apple Lockdown Mode, Amnesty/Citizen Lab, CISA). It contains no spyware or exploit code and never acts against any other system.
 - **Threat intelligence** — list, report and resolve threats, with a live overall risk score.
 
 ### API endpoints
@@ -56,6 +56,7 @@ All dashboard panels are backed by working API endpoints — nothing is faked.
 | POST | `/api/fraud/score` | Score a transaction with the ML models |
 | GET | `/api/forensics/iocs` | Spyware IOC catalogue |
 | POST | `/api/forensics/scan` | Scan device logs for IOCs |
+| POST | `/api/forensics/report` | Full incident report: trace-back timeline, delivery vector and a remediation plan |
 
 ### Testing
 
