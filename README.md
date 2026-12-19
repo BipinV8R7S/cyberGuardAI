@@ -9,6 +9,8 @@ CyberGuard AI is a cybersecurity and fraud risk intelligence platform scaffolded
 
 ## Get started
 
+Requires Node.js 22.12+ (and Python 3.10+ for the ML scripts).
+
 1. `git clone https://github.com/BipinV8R7S/cyberGuardAI.git`
 2. `cd cyberGuardAI`
 3. `npm run install:all`

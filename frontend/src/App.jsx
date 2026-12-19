@@ -1,14 +1,42 @@
 import { useEffect, useState } from 'react';
+import HudPanel from './components/HudPanel';
+import RingGauge, { riskLevel } from './components/RingGauge';
+import Clock from './components/Clock';
+
+async function postJSON(url, body) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+const ACTION_LABELS = {
+  login: 'LOGIN',
+  change_password: 'PASSWORD CHANGED',
+  requested_password_reset: 'PASSWORD RESET REQUESTED',
+  mfa_enabled: 'MFA ENABLED',
+  mfa_disabled: 'MFA DISABLED',
+  account_locked: 'ACCOUNT LOCKED',
+  account_unlocked: 'ACCOUNT UNLOCKED'
+};
+
+const formatTime = (ts) => new Date(ts).toLocaleTimeString([], { hour12: false });
 
 function App() {
   const [threats, setThreats] = useState([]);
   const [riskSummary, setRiskSummary] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [linkDown, setLinkDown] = useState(false);
   const [accountEmail, setAccountEmail] = useState('user@example.com');
   const [mfaEnabled, setMfaEnabled] = useState(false);
   const [locked, setLocked] = useState(false);
   const [activity, setActivity] = useState([]);
-  const [actionMsg, setActionMsg] = useState('');
+  const [actionMsg, setActionMsg] = useState(null);
+  const [busy, setBusy] = useState(null);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -23,6 +51,7 @@ function App() {
         setRiskSummary(scoreData);
       } catch (error) {
         console.error(error);
+        setLinkDown(true);
       } finally {
         setLoading(false);
       }
@@ -31,111 +60,212 @@ function App() {
     fetchData();
   }, []);
 
+  const run = (key, fn) => async () => {
+    setBusy(key);
+    try {
+      const msg = await fn();
+      setActionMsg({ tone: 'ok', text: msg });
+    } catch (e) {
+      setActionMsg({ tone: 'error', text: e.message || 'Request failed' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const resetPassword = run('reset', async () => {
+    const data = await postJSON('/api/accounts/reset-password', { email: accountEmail });
+    return data.message || 'Reset requested';
+  });
+
+  const toggleMfa = run('mfa', async () => {
+    const data = await postJSON('/api/accounts/enable-mfa', { enable: !mfaEnabled });
+    setMfaEnabled(data.mfaEnabled);
+    return data.mfaEnabled ? 'MFA enabled' : 'MFA disabled';
+  });
+
+  const loadActivity = run('activity', async () => {
+    const res = await fetch('/api/accounts/recent-activity');
+    const data = await res.json();
+    setActivity(data.recentActivity || []);
+    return 'Fetched recent activity';
+  });
+
+  const toggleLock = run('lock', async () => {
+    const data = await postJSON('/api/accounts/lock', { lock: !locked });
+    setLocked(!!data.locked);
+    return data.locked ? 'Account locked' : 'Account unlocked';
+  });
+
+  const overall = riskSummary?.overallRiskScore;
+  const overallLevel = overall != null ? riskLevel(overall) : null;
+  const critical = threats.filter((t) => t.riskScore >= 90).length;
+  const peak = threats.reduce((m, t) => Math.max(m, t.riskScore), 0);
+
   return (
     <div className="app-shell">
+      <div className="bg-grid" aria-hidden="true" />
+      <div className="scanlines" aria-hidden="true" />
+
       <header className="app-header">
-        <div>
-          <p className="eyebrow">CyberGuard AI</p>
-          <h1>Cybersecurity & Fraud Risk Intelligence</h1>
-          <p className="subtitle">Monitor, analyze, and respond to emerging threats in real time.</p>
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true">
+            <span />
+          </div>
+          <div>
+            <p className="eyebrow">
+              <span className="eyebrow-code">CG/AI</span> Threat &amp; fraud intelligence
+            </p>
+            <h1 className="glitch" data-text="CYBERGUARD AI">CYBERGUARD AI</h1>
+            <p className="subtitle">Monitor, analyze, and respond to emerging threats in real time.</p>
+          </div>
+        </div>
+        <div className="header-status">
+          <div className={`link-status ${linkDown ? 'down' : loading ? 'syncing' : 'up'}`}>
+            <span className="pulse-dot" aria-hidden="true" />
+            {linkDown ? 'LINK DOWN' : loading ? 'SYNCING' : 'SYSTEM ONLINE'}
+          </div>
+          <Clock />
         </div>
       </header>
 
+      {linkDown && (
+        <div className="alert-banner" role="alert">
+          <span className="alert-icon" aria-hidden="true">!</span>
+          Backend unreachable. Start it with <code>npm --prefix backend run dev</code> on port 4000.
+        </div>
+      )}
+
       <main className="dashboard-grid">
-        <section className="card summary-card">
-          <h2>Overall Risk Score</h2>
+        <HudPanel code="01" title="Overall Risk Score" accent="orange" className="summary-card">
           {loading ? (
-            <p>Loading risk data…</p>
+            <p className="loading-text">Calibrating sensors<span className="blink">_</span></p>
           ) : (
-            <>
-              <div className="score-pill">{riskSummary?.overallRiskScore || '—'}</div>
-              <p>{riskSummary?.summary}</p>
-            </>
+            <div className="summary-body">
+              <RingGauge value={overall} label="RISK INDEX" size={230} />
+              {overallLevel && (
+                <div className={`level-badge tone-${overallLevel.tone}`}>
+                  THREAT LEVEL // {overallLevel.label}
+                </div>
+              )}
+              <p className="summary-text">{riskSummary?.summary}</p>
+            </div>
           )}
-        </section>
-        <section className="card account-card">
-          <h2>Account Actions</h2>
+        </HudPanel>
 
-          <div style={{ marginBottom: 12 }}>
-            <label style={{ display: 'block', marginBottom: 6 }}>Email</label>
-            <input value={accountEmail} onChange={(e) => setAccountEmail(e.target.value)} style={{ padding: 8, width: '100%', borderRadius: 8 }} />
+        <div className="stat-strip">
+          <div className="stat-tile tone-cyan">
+            <span className="stat-label">ACTIVE THREATS</span>
+            <span className="stat-value">{loading ? '--' : String(threats.length).padStart(2, '0')}</span>
+          </div>
+          <div className="stat-tile tone-red">
+            <span className="stat-label">CRITICAL (90+)</span>
+            <span className="stat-value">{loading ? '--' : String(critical).padStart(2, '0')}</span>
+          </div>
+          <div className="stat-tile tone-orange">
+            <span className="stat-label">PEAK SCORE</span>
+            <span className="stat-value">{loading ? '--' : peak}</span>
+          </div>
+          <div className={`stat-tile ${mfaEnabled ? 'tone-cyan' : 'tone-orange'}`}>
+            <span className="stat-label">MFA</span>
+            <span className="stat-value">{mfaEnabled ? 'ON' : 'OFF'}</span>
+          </div>
+          <div className={`stat-tile ${locked ? 'tone-red' : 'tone-cyan'}`}>
+            <span className="stat-label">ACCOUNT</span>
+            <span className="stat-value">{locked ? 'LOCKED' : 'OPEN'}</span>
+          </div>
+        </div>
+
+        <HudPanel code="02" title="Security Console" className="account-card"
+          aside={<span className={`lock-chip ${locked ? 'is-locked' : ''}`}>{locked ? '🔒 LOCKED' : '🔓 UNLOCKED'}</span>}>
+          <label className="field">
+            <span className="field-label">TARGET ACCOUNT // EMAIL</span>
+            <input type="email" value={accountEmail} onChange={(e) => setAccountEmail(e.target.value)} />
+          </label>
+
+          <div className="action-grid">
+            <button className="hud-btn" onClick={resetPassword} disabled={busy !== null}>
+              <span className="btn-code">A1</span> Reset password
+            </button>
+            <button className={`hud-btn ${mfaEnabled ? 'is-on' : ''}`} onClick={toggleMfa} disabled={busy !== null}>
+              <span className="btn-code">A2</span> {mfaEnabled ? 'Disable MFA' : 'Enable MFA'}
+            </button>
+            <button className="hud-btn" onClick={loadActivity} disabled={busy !== null}>
+              <span className="btn-code">A3</span> Review recent activity
+            </button>
+            <button className={`hud-btn warn ${locked ? 'is-on' : ''}`} onClick={toggleLock} disabled={busy !== null}>
+              <span className="btn-code">A4</span> {locked ? 'Unlock account' : 'Lock account temporarily'}
+            </button>
           </div>
 
-          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-            <button onClick={async () => {
-              setActionMsg('');
-              try {
-                const res = await fetch('/api/accounts/reset-password', {
-                  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: accountEmail })
-                });
-                const data = await res.json();
-                setActionMsg(data.message || 'Reset requested');
-              } catch (e) { setActionMsg('Request failed'); }
-            }}>Reset password</button>
-
-            <button onClick={async () => {
-              try {
-                const res = await fetch('/api/accounts/enable-mfa', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enable: !mfaEnabled }) });
-                const data = await res.json();
-                setMfaEnabled(data.mfaEnabled);
-                setActionMsg(data.mfaEnabled ? 'MFA enabled' : 'MFA disabled');
-              } catch (e) { setActionMsg('Request failed'); }
-            }}>{mfaEnabled ? 'Disable MFA' : 'Enable MFA'}</button>
-
-            <button onClick={async () => {
-              try {
-                const res = await fetch('/api/accounts/recent-activity');
-                const data = await res.json();
-                setActivity(data.recentActivity || []);
-                setActionMsg('Fetched recent activity');
-              } catch (e) { setActionMsg('Request failed'); }
-            }}>Review recent activity</button>
-
-            <button onClick={async () => {
-              try {
-                const res = await fetch('/api/accounts/lock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lock: !locked }) });
-                const data = await res.json();
-                setLocked(!!data.locked);
-                setActionMsg(data.locked ? 'Account locked' : 'Account unlocked');
-              } catch (e) { setActionMsg('Request failed'); }
-            }}>{locked ? 'Unlock account' : 'Lock account temporarily'}</button>
+          <div className={`console-msg ${actionMsg ? `tone-${actionMsg.tone}` : ''}`} role="status" aria-live="polite">
+            <span className="prompt">&gt;</span>
+            {busy ? 'Executing…' : actionMsg ? actionMsg.text : 'Awaiting command'}
+            <span className="blink">_</span>
           </div>
-
-          {actionMsg && <p style={{ marginTop: 12 }}>{actionMsg}</p>}
 
           {activity.length > 0 && (
-            <div style={{ marginTop: 12 }}>
-              <h3>Recent Activity</h3>
-              <ul>
+            <div className="activity-log">
+              <div className="activity-head">
+                <span className="rec"><span className="rec-dot" aria-hidden="true" />REC</span>
+                <span>RECENT ACTIVITY</span>
+                <span className="activity-count">{activity.length} EVENTS</span>
+              </div>
+              <ol>
                 {activity.map((a, idx) => (
-                  <li key={idx}>{new Date(a.ts).toLocaleString()} — {a.action} ({a.source})</li>
+                  <li key={`${a.ts}-${idx}`}>
+                    <time>{formatTime(a.ts)}</time>
+                    <span className="activity-action">{ACTION_LABELS[a.action] || a.action}</span>
+                    <span className="activity-source">{a.source}</span>
+                  </li>
                 ))}
-              </ul>
+              </ol>
             </div>
           )}
-        </section>
+        </HudPanel>
 
-        <section className="card threats-card">
-          <h2>Active Threat Intelligence</h2>
+        <HudPanel code="03" title="Active Threat Intelligence" className="threats-card"
+          aside={<span className="hud-meta">{loading ? 'SCANNING' : `${threats.length} SIGNALS`}</span>}>
           {loading ? (
-            <p>Loading threats…</p>
+            <p className="loading-text">Scanning threat feeds<span className="blink">_</span></p>
           ) : (
             <div className="threat-list">
-              {threats.map((item) => (
-                <article key={item.id} className="threat-item">
-                  <div className="threat-header">
-                    <span className="threat-category">{item.category}</span>
-                    <span className="threat-score">{item.riskScore}</span>
-                  </div>
-                  <h3>{item.title}</h3>
-                  <p>Indicators: {item.indicators.join(', ')}</p>
-                  <p className="guidance">{item.guidance}</p>
-                </article>
-              ))}
+              {threats.map((item) => {
+                const level = riskLevel(item.riskScore);
+                return (
+                  <article key={item.id} className={`threat-item tone-${level.tone}`}>
+                    <div className="threat-top">
+                      <div>
+                        <span className="threat-id">{item.id.toUpperCase()}</span>
+                        <span className="threat-category">{item.category}</span>
+                      </div>
+                      <RingGauge value={item.riskScore} size={78} stroke={5} showTicks={false} />
+                    </div>
+                    <h3>{item.title}</h3>
+                    <div className="threat-level">{level.label}</div>
+                    <ul className="indicator-list" aria-label="Indicators">
+                      {item.indicators.map((ind) => (
+                        <li key={ind}>{ind}</li>
+                      ))}
+                    </ul>
+                    <p className="guidance">
+                      <span className="guidance-label">RESPONSE</span>
+                      {item.guidance}
+                    </p>
+                  </article>
+                );
+              })}
             </div>
           )}
-        </section>
+        </HudPanel>
       </main>
+
+      <footer className="app-footer">
+        <span>CYBERGUARD AI // HACKTRON BUILD</span>
+        <span className="footer-bars" aria-hidden="true">
+          {Array.from({ length: 24 }, (_, i) => <i key={i} />)}
+        </span>
+        <span>SECURE CHANNEL</span>
+      </footer>
     </div>
   );
 }
