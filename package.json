@@ -8,6 +8,9 @@
     "start": "npm --prefix backend start"
   },
   "devDependencies": {
-    "concurrently": "^8.2.0"
+    "concurrently": "^10.1.0"
+  },
+  "engines": {
+    "node": ">=22.12"
   }
 }

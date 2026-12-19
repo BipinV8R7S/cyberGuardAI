@@ -1,44 +1,73 @@
 import { Router } from 'express';
+import { HttpError } from '../lib/validation.js';
 
-const router = Router();
+const CATEGORIES = ['phishing', 'fraud', 'malware', 'intrusion', 'insider', 'ddos', 'other'];
 
-const sampleThreatIntel = [
-  {
-    id: 'threat-001',
-    category: 'phishing',
-    title: 'Credential harvesting campaign',
-    riskScore: 88,
-    indicators: ['suspicious-email-domains', 'ssl-mismatch', 'unusual-attachment'],
-    guidance: 'Block phishing URLs and enforce MFA on affected accounts.'
-  },
-  {
-    id: 'threat-002',
-    category: 'fraud',
-    title: 'Synthetic identity transaction spike',
-    riskScore: 82,
-    indicators: ['new-device', 'velocity-anomaly', 'discrepancy-in-kyc-data'],
-    guidance: 'Flag high-risk accounts for manual review and verify KYC documents.'
-  },
-  {
-    id: 'threat-003',
-    category: 'malware',
-    title: 'Ransomware delivery via remote access',
-    riskScore: 94,
-    indicators: ['remote-desktop-session', 'encrypted-payload', 'data-exfiltration'],
-    guidance: 'Isolate affected hosts, update endpoint detection signatures, and restore from backups.'
+export function riskSummary(threats) {
+  if (threats.length === 0) {
+    return { overallRiskScore: 0, level: 'NOMINAL', summary: 'No active threats detected across monitored channels.' };
   }
-];
+  const avg = threats.reduce((acc, t) => acc + t.riskScore, 0) / threats.length;
+  const score = Math.round(avg);
+  const critical = threats.filter((t) => t.riskScore >= 90).length;
 
-router.get('/', (req, res) => {
-  res.json({ data: sampleThreatIntel });
-});
+  let level = 'NOMINAL';
+  let summary = 'Threat activity is within normal levels.';
+  if (score >= 80 || critical > 0) {
+    level = score >= 90 ? 'CRITICAL' : 'HIGH';
+    summary = `Elevated threat and fraud risk detected across monitored channels (${threats.length} active, ${critical} critical).`;
+  } else if (score >= 50) {
+    level = 'ELEVATED';
+    summary = `Moderate threat activity: ${threats.length} active signal${threats.length === 1 ? '' : 's'} under watch.`;
+  }
+  return { overallRiskScore: score, level, summary, activeThreats: threats.length, criticalThreats: critical };
+}
 
-router.get('/risk-score', (req, res) => {
-  const overallScore = Math.round(
-    sampleThreatIntel.reduce((acc, item) => acc + item.riskScore, 0) / sampleThreatIntel.length
-  );
+function parseThreat(body) {
+  const category = String(body?.category ?? '').trim().toLowerCase();
+  const title = String(body?.title ?? '').trim();
+  const guidance = String(body?.guidance ?? '').trim();
+  const riskScore = Number(body?.riskScore);
+  const indicators = Array.isArray(body?.indicators)
+    ? body.indicators
+    : String(body?.indicators ?? '').split(',');
 
-  res.json({ overallRiskScore: overallScore, summary: 'Elevated threat and fraud risk detected across monitored channels.' });
-});
+  if (!CATEGORIES.includes(category)) throw new HttpError(400, `category must be one of: ${CATEGORIES.join(', ')}`);
+  if (title.length < 3 || title.length > 120) throw new HttpError(400, 'title must be 3-120 characters');
+  if (!Number.isInteger(riskScore) || riskScore < 0 || riskScore > 100) {
+    throw new HttpError(400, 'riskScore must be a whole number from 0 to 100');
+  }
+  if (guidance.length > 500) throw new HttpError(400, 'guidance must be at most 500 characters');
 
-export default router;
+  const cleanIndicators = indicators
+    .map((i) => String(i).trim().toLowerCase().replace(/\s+/g, '-'))
+    .filter(Boolean)
+    .slice(0, 12);
+
+  return { category, title, riskScore, indicators: cleanIndicators, guidance: guidance || 'Investigate and contain.' };
+}
+
+export function createThreatIntelRouter({ store }) {
+  const router = Router();
+
+  router.get('/', (req, res) => {
+    res.json({ data: store.listThreats({ includeResolved: req.query.includeResolved === 'true' }) });
+  });
+
+  router.get('/risk-score', (req, res) => {
+    res.json(riskSummary(store.listThreats()));
+  });
+
+  router.post('/', (req, res) => {
+    const threat = store.addThreat(parseThreat(req.body));
+    res.status(201).json({ status: 'ok', threat });
+  });
+
+  router.post('/:id/resolve', (req, res) => {
+    const threat = store.resolveThreat(req.params.id);
+    if (!threat) throw new HttpError(404, 'No active threat with that id');
+    res.json({ status: 'ok', threat });
+  });
+
+  return router;
+}

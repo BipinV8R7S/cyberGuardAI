@@ -9,15 +9,64 @@ CyberGuard AI is a cybersecurity and fraud risk intelligence platform scaffolded
 
 ## Get started
 
-1. `cd /home/kali/Documents/CyberGuardAI`
-2. `npm run install:all`
-3. `npm run dev`
+Requires Node.js 22.12+ (and Python 3.10+ for the ML scripts).
+
+1. `git clone https://github.com/BipinV8R7S/cyberGuardAI.git`
+2. `cd cyberGuardAI`
+3. `npm run install:all`
+4. `npm run dev`
+
+A demo account is seeded on first run (development only):
+
+- Email: `user@example.com`
+- Password: `CyberGuard!2026` (override with `DEMO_PASSWORD`)
+
+Account state is persisted to `backend/data/db.json`.
 
 ## Features
 
-- Risk scoring simulation for cybersecurity and fraud signals
-- Dashboard with incident highlights, risk data, and prevention recommendations
-- Modular backend service layer for future AI integration
+All dashboard panels are backed by working API endpoints — nothing is faked.
+
+- **Security console** — real account security flows:
+  - Account creation and sign-in with scrypt-hashed passwords
+  - Password reset via a single-use, 15-minute code (emailed, or printed to the console in dev)
+  - TOTP multi-factor auth (RFC 6238) with a QR code for authenticator apps
+  - Temporary account lock, and automatic lock after 5 failed sign-ins
+  - Per-account activity log
+- **Fraud transaction scanner** — scores a transaction with the trained ML models (Random Forest, XGBoost, Isolation Forest) and returns a block/review/approve verdict.
+- **Cyber forensics (spyware IOC scan)** — scans device logs for **indicators of compromise** of mercenary spyware (Pegasus, Predator). This is detection only: it matches public IOCs published by Amnesty International's Security Lab and the Citizen Lab — the same kind of data the open-source [Mobile Verification Toolkit (MVT)](https://github.com/mvt-project/mvt) uses — against log text. It contains no spyware or exploit code.
+- **Threat intelligence** — list, report and resolve threats, with a live overall risk score.
+
+### API endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/threat-intel` | Active threats, highest risk first |
+| GET | `/api/threat-intel/risk-score` | Overall risk score and summary |
+| POST | `/api/threat-intel` | Report a threat |
+| POST | `/api/threat-intel/:id/resolve` | Resolve a threat |
+| POST | `/api/accounts` | Create an account |
+| GET | `/api/accounts/status` | Account status |
+| POST | `/api/accounts/login` | Sign in (password + MFA) |
+| POST | `/api/accounts/reset-password` | Request a reset code |
+| POST | `/api/accounts/reset-password/confirm` | Set a new password |
+| POST | `/api/accounts/mfa/setup` · `/mfa/verify` · `/mfa/disable` | Manage MFA |
+| POST | `/api/accounts/lock` | Lock/unlock temporarily |
+| GET | `/api/accounts/recent-activity` | Activity log |
+| POST | `/api/fraud/score` | Score a transaction with the ML models |
+| GET | `/api/forensics/iocs` | Spyware IOC catalogue |
+| POST | `/api/forensics/scan` | Scan device logs for IOCs |
+
+### Testing
+
+- Backend: `npm --prefix backend test` (Node's built-in test runner)
+- Python ML: `pytest`
+
+### Optional configuration
+
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` — send real reset emails (otherwise codes are logged to the console in dev).
+- `DATA_FILE` — path to the JSON data store.
+- `PYTHON` — Python executable used to run the fraud model (default `python3`).
 
 ## HackTron focus
 
