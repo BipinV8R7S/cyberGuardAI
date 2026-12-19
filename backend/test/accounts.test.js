@@ -108,7 +108,7 @@ test('manual lock blocks sign-in until unlocked', async () => {
 });
 
 test('a lock that has expired no longer blocks sign-in', async () => {
-  api.store.updateUser(EMAIL, (u) => { u.lockedUntil = new Date(Date.now() - 1000).toISOString(); });
+  await api.store.updateUser(EMAIL, (u) => { u.lockedUntil = new Date(Date.now() - 1000).toISOString(); });
   const status = await api.get(`/api/accounts/status?email=${EMAIL}`);
   assert.equal(status.body.account.locked, false);
   assert.equal((await api.post('/api/accounts/login', { email: EMAIL, password: DEMO_PASSWORD })).status, 200);

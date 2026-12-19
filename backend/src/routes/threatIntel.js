@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { HttpError } from '../lib/validation.js';
+import { HttpError, asyncRoute } from '../lib/validation.js';
 
 const CATEGORIES = ['phishing', 'fraud', 'malware', 'intrusion', 'insider', 'ddos', 'other'];
 
@@ -50,24 +50,24 @@ function parseThreat(body) {
 export function createThreatIntelRouter({ store }) {
   const router = Router();
 
-  router.get('/', (req, res) => {
-    res.json({ data: store.listThreats({ includeResolved: req.query.includeResolved === 'true' }) });
-  });
+  router.get('/', asyncRoute(async (req, res) => {
+    res.json({ data: await store.listThreats({ includeResolved: req.query.includeResolved === 'true' }) });
+  }));
 
-  router.get('/risk-score', (req, res) => {
-    res.json(riskSummary(store.listThreats()));
-  });
+  router.get('/risk-score', asyncRoute(async (req, res) => {
+    res.json(riskSummary(await store.listThreats()));
+  }));
 
-  router.post('/', (req, res) => {
-    const threat = store.addThreat(parseThreat(req.body));
+  router.post('/', asyncRoute(async (req, res) => {
+    const threat = await store.addThreat(parseThreat(req.body));
     res.status(201).json({ status: 'ok', threat });
-  });
+  }));
 
-  router.post('/:id/resolve', (req, res) => {
-    const threat = store.resolveThreat(req.params.id);
+  router.post('/:id/resolve', asyncRoute(async (req, res) => {
+    const threat = await store.resolveThreat(req.params.id);
     if (!threat) throw new HttpError(404, 'No active threat with that id');
     res.json({ status: 'ok', threat });
-  });
+  }));
 
   return router;
 }

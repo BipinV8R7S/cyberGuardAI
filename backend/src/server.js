@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp, seedDemoUser, DEMO_EMAIL } from './app.js';
-import { createStore } from './store.js';
+import { createStore, createPostgresStore } from './store.js';
 import { createMailer } from './lib/mailer.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -21,7 +21,24 @@ const dataFile = process.env.DATA_FILE || (isProduction
 const staticDir = process.env.STATIC_DIR || path.resolve(here, '../../frontend/dist');
 const haveStatic = fs.existsSync(path.join(staticDir, 'index.html'));
 
-const store = createStore(dataFile);
+// Persistent Postgres when DATABASE_URL is set (recommended for production);
+// otherwise a local JSON-file store. Loaded dynamically so `pg` is only needed
+// when a database is actually configured.
+let store;
+if (process.env.DATABASE_URL) {
+  const { default: pg } = await import('pg');
+  const pool = new pg.Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: process.env.DATABASE_SSL === 'disable' ? false : { rejectUnauthorized: false }
+  });
+  store = createPostgresStore(pool);
+  console.log('Store: PostgreSQL');
+} else {
+  store = createStore(dataFile);
+  console.log(`Store: ${dataFile} (set DATABASE_URL for a persistent database)`);
+}
+await store.init();
+
 const mailer = createMailer();
 
 // This is a demo/scaffold platform, so seed the demo account even in production
@@ -40,5 +57,5 @@ const app = createApp({
 
 app.listen(port, host, () => {
   console.log(`CyberGuard AI backend listening on http://${host}:${port}`);
-  console.log(`Data file: ${dataFile} | Mail: ${mailer.configured ? 'SMTP' : 'console'} | Static: ${haveStatic ? staticDir : 'none'}`);
+  console.log(`Store: ${store.kind} | Mail: ${mailer.configured ? 'SMTP' : 'console'} | Static: ${haveStatic ? staticDir : 'none'}`);
 });

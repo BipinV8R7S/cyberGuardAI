@@ -35,9 +35,9 @@ export function createAccountsRouter({ store, mailer, exposeDevTokens = false })
     return email;
   };
 
-  const requireUser = (value) => {
+  const requireUser = async (value) => {
     const email = requireEmail(value);
-    const user = store.getUser(email);
+    const user = await store.getUser(email);
     if (!user) throw new HttpError(404, 'No account exists for that email');
     return user;
   };
@@ -47,33 +47,33 @@ export function createAccountsRouter({ store, mailer, exposeDevTokens = false })
     const email = requireEmail(req.body?.email);
     const problem = passwordProblem(req.body?.password);
     if (problem) throw new HttpError(400, problem);
-    if (store.getUser(email)) throw new HttpError(409, 'An account with that email already exists');
+    if (await store.getUser(email)) throw new HttpError(409, 'An account with that email already exists');
 
-    const user = store.createUser(email, await hashPassword(req.body.password));
-    store.addActivity(email, 'account_created', req.ip);
+    const user = await store.createUser(email, await hashPassword(req.body.password));
+    await store.addActivity(email, 'account_created', req.ip);
     res.status(201).json({ status: 'ok', account: publicStatus(user) });
   }));
 
   // Account status for the console.
-  router.get('/status', (req, res) => {
-    const user = requireUser(req.query.email);
+  router.get('/status', asyncRoute(async (req, res) => {
+    const user = await requireUser(req.query.email);
     res.json({ account: publicStatus(user) });
-  });
+  }));
 
   // Sign in: checks lock, password and (if enabled) a TOTP code.
   router.post('/login', asyncRoute(async (req, res) => {
     const email = requireEmail(req.body?.email);
-    const user = store.getUser(email);
+    const user = await store.getUser(email);
     if (!user) throw new HttpError(401, 'Invalid email or password');
 
     if (isLocked(user)) {
-      store.addActivity(email, 'login_blocked_locked', req.ip);
+      await store.addActivity(email, 'login_blocked_locked', req.ip);
       throw new HttpError(423, 'Account is locked', { lockedUntil: user.lockedUntil });
     }
 
     if (!(await verifyPassword(req.body?.password, user.passwordHash))) {
       let autoLocked = false;
-      store.updateUser(email, (u) => {
+      await store.updateUser(email, (u) => {
         u.failedLogins += 1;
         if (u.failedLogins >= MAX_FAILED_LOGINS) {
           u.lockedUntil = new Date(Date.now() + AUTO_LOCK_MINUTES * 60 * 1000).toISOString();
@@ -81,10 +81,10 @@ export function createAccountsRouter({ store, mailer, exposeDevTokens = false })
           autoLocked = true;
         }
       });
-      store.addActivity(email, autoLocked ? 'account_auto_locked' : 'login_failed', req.ip);
+      await store.addActivity(email, autoLocked ? 'account_auto_locked' : 'login_failed', req.ip);
       if (autoLocked) {
         throw new HttpError(423, `Too many failed attempts. Account locked for ${AUTO_LOCK_MINUTES} minutes`, {
-          lockedUntil: store.getUser(email).lockedUntil
+          lockedUntil: (await store.getUser(email)).lockedUntil
         });
       }
       throw new HttpError(401, 'Invalid email or password');
@@ -94,13 +94,13 @@ export function createAccountsRouter({ store, mailer, exposeDevTokens = false })
       const code = req.body?.code;
       if (!code) throw new HttpError(401, 'MFA code required', { mfaRequired: true });
       if (!verifyTotp(user.mfa.secret, code)) {
-        store.addActivity(email, 'mfa_failed', req.ip);
+        await store.addActivity(email, 'mfa_failed', req.ip);
         throw new HttpError(401, 'Invalid MFA code', { mfaRequired: true });
       }
     }
 
-    store.updateUser(email, (u) => { u.failedLogins = 0; });
-    store.addActivity(email, 'login', req.ip);
+    await store.updateUser(email, (u) => { u.failedLogins = 0; });
+    await store.addActivity(email, 'login', req.ip);
     res.json({ status: 'ok', message: `Signed in as ${email}` });
   }));
 
@@ -108,14 +108,14 @@ export function createAccountsRouter({ store, mailer, exposeDevTokens = false })
   router.post('/reset-password', asyncRoute(async (req, res) => {
     const email = requireEmail(req.body?.email);
     const response = { status: 'ok', message: `If an account exists for ${email}, a reset code has been sent.` };
-    const user = store.getUser(email);
+    const user = await store.getUser(email);
 
     if (user) {
       const token = randomToken();
-      store.updateUser(email, (u) => {
+      await store.updateUser(email, (u) => {
         u.reset = { tokenHash: hashToken(token), expiresAt: Date.now() + RESET_TTL_MS };
       });
-      store.addActivity(email, 'requested_password_reset', req.ip);
+      await store.addActivity(email, 'requested_password_reset', req.ip);
       await mailer.send({
         to: email,
         subject: 'CyberGuard AI password reset',
@@ -132,67 +132,67 @@ export function createAccountsRouter({ store, mailer, exposeDevTokens = false })
     const problem = passwordProblem(req.body?.newPassword);
     if (problem) throw new HttpError(400, problem);
 
-    const user = store.getUser(email);
+    const user = await store.getUser(email);
     const reset = user?.reset;
     if (!reset || reset.expiresAt < Date.now() || reset.tokenHash !== hashToken(req.body?.token ?? '')) {
       throw new HttpError(400, 'Reset code is invalid or has expired');
     }
 
     const passwordHash = await hashPassword(req.body.newPassword);
-    store.updateUser(email, (u) => {
+    await store.updateUser(email, (u) => {
       u.passwordHash = passwordHash;
       u.reset = null;
       u.failedLogins = 0;
     });
-    store.addActivity(email, 'password_reset', req.ip);
+    await store.addActivity(email, 'password_reset', req.ip);
     res.json({ status: 'ok', message: 'Password updated' });
   }));
 
   // MFA step 1: create a secret and QR code for an authenticator app.
   router.post('/mfa/setup', asyncRoute(async (req, res) => {
-    const user = requireUser(req.body?.email);
+    const user = await requireUser(req.body?.email);
     if (user.mfa.enabled) throw new HttpError(409, 'MFA is already enabled');
 
     const secret = generateSecret();
-    store.updateUser(user.email, (u) => { u.mfa.pendingSecret = secret; });
+    await store.updateUser(user.email, (u) => { u.mfa.pendingSecret = secret; });
     const url = otpauthUrl(secret, user.email);
     res.json({ status: 'ok', secret, otpauthUrl: url, qrDataUrl: await QRCode.toDataURL(url, { margin: 1, width: 220 }) });
   }));
 
   // MFA step 2: confirm a code from the app, which turns MFA on.
-  router.post('/mfa/verify', (req, res) => {
-    const user = requireUser(req.body?.email);
+  router.post('/mfa/verify', asyncRoute(async (req, res) => {
+    const user = await requireUser(req.body?.email);
     if (!user.mfa.pendingSecret) throw new HttpError(400, 'Start MFA setup first');
     if (!verifyTotp(user.mfa.pendingSecret, req.body?.code)) throw new HttpError(400, 'Invalid code');
 
-    store.updateUser(user.email, (u) => {
+    await store.updateUser(user.email, (u) => {
       u.mfa = { enabled: true, secret: u.mfa.pendingSecret, pendingSecret: null };
     });
-    store.addActivity(user.email, 'mfa_enabled', req.ip);
+    await store.addActivity(user.email, 'mfa_enabled', req.ip);
     res.json({ status: 'ok', mfaEnabled: true });
-  });
+  }));
 
   // Turning MFA off needs a valid current code.
-  router.post('/mfa/disable', (req, res) => {
-    const user = requireUser(req.body?.email);
+  router.post('/mfa/disable', asyncRoute(async (req, res) => {
+    const user = await requireUser(req.body?.email);
     if (!user.mfa.enabled) throw new HttpError(400, 'MFA is not enabled');
     if (!verifyTotp(user.mfa.secret, req.body?.code)) throw new HttpError(400, 'Invalid code');
 
-    store.updateUser(user.email, (u) => {
+    await store.updateUser(user.email, (u) => {
       u.mfa = { enabled: false, secret: null, pendingSecret: null };
     });
-    store.addActivity(user.email, 'mfa_disabled', req.ip);
+    await store.addActivity(user.email, 'mfa_disabled', req.ip);
     res.json({ status: 'ok', mfaEnabled: false });
-  });
+  }));
 
-  router.get('/recent-activity', (req, res) => {
-    const user = requireUser(req.query.email);
+  router.get('/recent-activity', asyncRoute(async (req, res) => {
+    const user = await requireUser(req.query.email);
     res.json({ recentActivity: user.activity.slice(0, 20) });
-  });
+  }));
 
   // Temporary lock: expires on its own after `minutes`.
-  router.post('/lock', (req, res) => {
-    const user = requireUser(req.body?.email);
+  router.post('/lock', asyncRoute(async (req, res) => {
+    const user = await requireUser(req.body?.email);
     const lock = req.body?.lock === true;
     let lockedUntil = null;
 
@@ -204,13 +204,13 @@ export function createAccountsRouter({ store, mailer, exposeDevTokens = false })
       lockedUntil = new Date(Date.now() + minutes * 60 * 1000).toISOString();
     }
 
-    store.updateUser(user.email, (u) => {
+    await store.updateUser(user.email, (u) => {
       u.lockedUntil = lockedUntil;
       if (!lock) u.failedLogins = 0;
     });
-    store.addActivity(user.email, lock ? 'account_locked' : 'account_unlocked', req.ip);
+    await store.addActivity(user.email, lock ? 'account_locked' : 'account_unlocked', req.ip);
     res.json({ status: 'ok', locked: lock, lockedUntil });
-  });
+  }));
 
   return router;
 }
