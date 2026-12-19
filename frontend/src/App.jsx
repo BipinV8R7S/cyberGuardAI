@@ -1,102 +1,39 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import HudPanel from './components/HudPanel';
 import RingGauge, { riskLevel } from './components/RingGauge';
 import Clock from './components/Clock';
 import SignalBars from './components/SignalBars';
 import WarnIcon from './components/WarnIcon';
-
-async function postJSON(url, body) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-  return data;
-}
-
-const ACTION_LABELS = {
-  login: 'LOGIN',
-  change_password: 'PASSWORD CHANGED',
-  requested_password_reset: 'PASSWORD RESET REQUESTED',
-  mfa_enabled: 'MFA ENABLED',
-  mfa_disabled: 'MFA DISABLED',
-  account_locked: 'ACCOUNT LOCKED',
-  account_unlocked: 'ACCOUNT UNLOCKED'
-};
-
-const formatTime = (ts) => new Date(ts).toLocaleTimeString([], { hour12: false });
+import SecurityConsole from './components/SecurityConsole';
+import FraudScanner from './components/FraudScanner';
+import ForensicsScanner from './components/ForensicsScanner';
+import { get } from './api';
 
 function App() {
   const [threats, setThreats] = useState([]);
   const [riskSummary, setRiskSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [linkDown, setLinkDown] = useState(false);
-  const [accountEmail, setAccountEmail] = useState('user@example.com');
-  const [mfaEnabled, setMfaEnabled] = useState(false);
-  const [locked, setLocked] = useState(false);
-  const [activity, setActivity] = useState([]);
-  const [actionMsg, setActionMsg] = useState(null);
-  const [busy, setBusy] = useState(null);
+  const [account, setAccount] = useState(null);
 
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const [threatRes, scoreRes] = await Promise.all([
-          fetch('/api/threat-intel'),
-          fetch('/api/threat-intel/risk-score')
-        ]);
-        const threatData = await threatRes.json();
-        const scoreData = await scoreRes.json();
-        setThreats(threatData.data);
-        setRiskSummary(scoreData);
-      } catch (error) {
-        console.error(error);
-        setLinkDown(true);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchData();
+  const loadThreats = useCallback(async () => {
+    try {
+      const [threatData, scoreData] = await Promise.all([
+        get('/api/threat-intel'),
+        get('/api/threat-intel/risk-score')
+      ]);
+      setThreats(threatData.data);
+      setRiskSummary(scoreData);
+      setLinkDown(false);
+    } catch (error) {
+      console.error(error);
+      setLinkDown(true);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  const run = (key, fn) => async () => {
-    setBusy(key);
-    try {
-      const msg = await fn();
-      setActionMsg({ tone: 'ok', text: msg });
-    } catch (e) {
-      setActionMsg({ tone: 'error', text: e.message || 'Request failed' });
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const resetPassword = run('reset', async () => {
-    const data = await postJSON('/api/accounts/reset-password', { email: accountEmail });
-    return data.message || 'Reset requested';
-  });
-
-  const toggleMfa = run('mfa', async () => {
-    const data = await postJSON('/api/accounts/enable-mfa', { enable: !mfaEnabled });
-    setMfaEnabled(data.mfaEnabled);
-    return data.mfaEnabled ? 'MFA enabled' : 'MFA disabled';
-  });
-
-  const loadActivity = run('activity', async () => {
-    const res = await fetch('/api/accounts/recent-activity');
-    const data = await res.json();
-    setActivity(data.recentActivity || []);
-    return 'Fetched recent activity';
-  });
-
-  const toggleLock = run('lock', async () => {
-    const data = await postJSON('/api/accounts/lock', { lock: !locked });
-    setLocked(!!data.locked);
-    return data.locked ? 'Account locked' : 'Account unlocked';
-  });
+  useEffect(() => { loadThreats(); }, [loadThreats]);
 
   const overall = riskSummary?.overallRiskScore;
   const overallLevel = overall != null ? riskLevel(overall) : null;
@@ -176,62 +113,29 @@ function App() {
             <span className="stat-label">PEAK SCORE</span>
             <span className="stat-value">{loading ? '--' : peak}</span>
           </div>
-          <div className={`stat-tile ${mfaEnabled ? 'tone-cyan' : 'tone-orange'}`}>
+          <div className={`stat-tile ${account?.mfaEnabled ? 'tone-cyan' : 'tone-orange'}`}>
             <span className="stat-label">MFA</span>
-            <span className="stat-value">{mfaEnabled ? 'ON' : 'OFF'}</span>
+            <span className="stat-value">{account ? (account.mfaEnabled ? 'ON' : 'OFF') : '--'}</span>
           </div>
-          <div className={`stat-tile ${locked ? 'tone-red' : 'tone-cyan'}`}>
+          <div className={`stat-tile ${account?.locked ? 'tone-red' : 'tone-cyan'}`}>
             <span className="stat-label">ACCOUNT</span>
-            <span className="stat-value">{locked ? 'LOCKED' : 'OPEN'}</span>
+            <span className="stat-value">{account ? (account.locked ? 'LOCKED' : 'OPEN') : '--'}</span>
           </div>
         </div>
 
         <HudPanel code="02" title="Security Console" variant="bright" className="account-card"
-          aside={<span className={`lock-chip ${locked ? 'is-locked' : ''}`}>{locked ? '🔒 LOCKED' : '🔓 UNLOCKED'}</span>}>
-          <label className="field">
-            <span className="field-label">TARGET ACCOUNT // EMAIL</span>
-            <input type="email" value={accountEmail} onChange={(e) => setAccountEmail(e.target.value)} />
-          </label>
+          aside={<span className={`lock-chip ${account?.locked ? 'is-locked' : ''}`}>{account?.locked ? '🔒 LOCKED' : '🔓 UNLOCKED'}</span>}>
+          <SecurityConsole onStatusChange={setAccount} />
+        </HudPanel>
 
-          <div className="action-grid">
-            <button className="hud-btn" onClick={resetPassword} disabled={busy !== null}>
-              <span className="btn-code">A1</span> Reset password
-            </button>
-            <button className={`hud-btn ${mfaEnabled ? 'is-on' : ''}`} onClick={toggleMfa} disabled={busy !== null}>
-              <span className="btn-code">A2</span> {mfaEnabled ? 'Disable MFA' : 'Enable MFA'}
-            </button>
-            <button className="hud-btn" onClick={loadActivity} disabled={busy !== null}>
-              <span className="btn-code">A3</span> Review recent activity
-            </button>
-            <button className={`hud-btn warn ${locked ? 'is-on' : ''}`} onClick={toggleLock} disabled={busy !== null}>
-              <span className="btn-code">A4</span> {locked ? 'Unlock account' : 'Lock account temporarily'}
-            </button>
-          </div>
+        <HudPanel code="05" title="Fraud Transaction Scanner" className="fraud-card"
+          aside={<span className="hud-meta">ML SCORING</span>}>
+          <FraudScanner />
+        </HudPanel>
 
-          <div className={`console-msg ${actionMsg ? `tone-${actionMsg.tone}` : ''}`} role="status" aria-live="polite">
-            <span className="prompt">&gt;</span>
-            {busy ? 'Executing…' : actionMsg ? actionMsg.text : 'Awaiting command'}
-            <span className="blink">_</span>
-          </div>
-
-          {activity.length > 0 && (
-            <div className="activity-log">
-              <div className="activity-head">
-                <span className="rec"><span className="rec-dot" aria-hidden="true" />REC</span>
-                <span>RECENT ACTIVITY</span>
-                <span className="activity-count">{activity.length} EVENTS</span>
-              </div>
-              <ol>
-                {activity.map((a, idx) => (
-                  <li key={`${a.ts}-${idx}`}>
-                    <time>{formatTime(a.ts)}</time>
-                    <span className="activity-action">{ACTION_LABELS[a.action] || a.action}</span>
-                    <span className="activity-source">{a.source}</span>
-                  </li>
-                ))}
-              </ol>
-            </div>
-          )}
+        <HudPanel code="06" title="Cyber Forensics — Spyware IOC Scan" accent="orange" className="forensics-card"
+          aside={<span className="hud-meta">DETECTION</span>}>
+          <ForensicsScanner />
         </HudPanel>
 
         <HudPanel code="03" title="Active Threat Intelligence" className="threats-card"

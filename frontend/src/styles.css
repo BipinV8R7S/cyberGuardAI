@@ -334,9 +334,13 @@ code {
     'summary stats'
     'summary account'
     'signal account'
+    'fraud forensics'
     'threats threats';
   gap: 22px;
 }
+
+.dashboard-grid > .fraud-card { grid-area: fraud; }
+.dashboard-grid > .forensics-card { grid-area: forensics; }
 
 .summary-card { grid-area: summary; }
 .signal-card { grid-area: signal; }
@@ -440,13 +444,13 @@ code {
 .hud-panel-head h2 {
   margin: 0;
   font-family: var(--font-ui);
-  font-size: 1.25rem;
+  font-size: 1.2rem;
   font-weight: 700;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--aqua);
   text-shadow: 0 0 10px rgba(95, 248, 236, 0.55);
-  white-space: nowrap;
+  line-height: 1.1;
 }
 
 .hud-rule {
@@ -1092,6 +1096,289 @@ code {
 .footer-bars i:nth-child(3n) { opacity: 0.7; }
 .footer-bars i:nth-child(7n) { background: var(--frame-bright); opacity: 0.9; }
 
+/* ---------- Shared form bits ---------- */
+
+.field.compact { margin-bottom: 10px; }
+.field.compact input { padding: 8px 12px; font-size: 0.95rem; }
+
+.field textarea {
+  width: 100%;
+  padding: 11px 14px;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--frame-bright);
+  background: rgba(2, 20, 23, 0.7);
+  border: 1px solid var(--aqua-soft);
+  border-radius: 2px 14px 2px 2px;
+  outline: none;
+  resize: vertical;
+}
+
+.field textarea:focus {
+  border-color: var(--aqua);
+  box-shadow: 0 0 0 1px var(--aqua), 0 0 18px rgba(95, 248, 236, 0.3);
+}
+
+.span-2 { grid-column: 1 / -1; }
+
+.panel-intro {
+  margin: 0 0 14px;
+  color: var(--text-dim);
+  font-size: 0.98rem;
+}
+
+.feed-note {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--aqua);
+}
+
+.chip-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--aqua);
+  background: transparent;
+  border: 1px dashed var(--aqua-soft);
+  cursor: pointer;
+}
+
+.chip-btn:hover,
+.chip-btn:focus-visible {
+  border-style: solid;
+  border-color: var(--aqua);
+  background: rgba(95, 248, 236, 0.1);
+  outline: none;
+}
+
+.preset-row,
+.forensics-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+/* ---------- Security console extras ---------- */
+
+.account-state {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: -6px 0 16px;
+}
+
+.state-chip {
+  padding: 2px 10px;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.12em;
+  color: var(--text-dim);
+  border: 1px solid rgba(127, 185, 182, 0.35);
+}
+
+.state-chip.on { color: var(--aqua); border-color: var(--aqua-soft); }
+.state-chip.warn { color: var(--orange); border-color: rgba(255, 138, 42, 0.5); }
+.state-chip.danger { color: var(--red); border-color: var(--red); box-shadow: 0 0 8px rgba(255, 68, 88, 0.35); }
+
+.lock-group {
+  display: flex;
+  gap: 6px;
+}
+
+.lock-group .hud-btn { flex: 1; min-width: 0; }
+
+.lock-group select {
+  padding: 0 8px;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--orange);
+  background: rgba(2, 20, 23, 0.7);
+  border: 1px solid rgba(255, 138, 42, 0.5);
+}
+
+.subpanel {
+  position: relative;
+  margin-top: 16px;
+  padding: 18px 16px 14px;
+  border: 1px dashed var(--aqua-soft);
+  background: rgba(95, 248, 236, 0.04);
+}
+
+.subpanel-title {
+  position: absolute;
+  top: -10px;
+  left: 12px;
+  padding: 0 8px;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.18em;
+  color: var(--bg-deep);
+  background: var(--aqua);
+  border-radius: 2px 8px 2px 2px;
+}
+
+.mfa-grid {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.mfa-grid img {
+  display: block;
+  width: 160px;
+  height: 160px;
+  background: #fff;
+  padding: 6px;
+  border-radius: 4px;
+  box-shadow: 0 0 16px rgba(95, 248, 236, 0.35);
+}
+
+.secret {
+  display: block;
+  margin: 4px 0 12px;
+  font-size: 0.9rem;
+  word-break: break-all;
+  color: var(--frame-bright);
+}
+
+/* ---------- Fraud scanner ---------- */
+
+.fraud-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+}
+
+.fraud-result {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--tone) 50%, transparent);
+  background: color-mix(in srgb, var(--tone) 6%, transparent);
+}
+
+.fraud-result .ring-number { font-size: 1.9rem; }
+
+.fraud-readout { flex: 1; min-width: 0; }
+
+.verdict-badge {
+  display: inline-block;
+  margin-bottom: 8px;
+  padding: 3px 14px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  color: var(--bg-deep);
+  background: var(--tone);
+  box-shadow: 0 0 14px var(--tone);
+  border-radius: 2px 10px 2px 2px;
+}
+
+.fraud-readout dl { margin: 0; }
+
+.fraud-readout dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
+  border-bottom: 1px dotted rgba(95, 248, 236, 0.15);
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+}
+
+.fraud-readout dt { color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.08em; }
+.fraud-readout dd { margin: 0; color: var(--frame-bright); }
+
+/* ---------- Forensics ---------- */
+
+.scan-btn { width: 100%; }
+
+.forensics-result { margin-top: 16px; }
+
+.verdict-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  font-family: var(--font-mono);
+  color: var(--tone);
+  border: 1px solid var(--tone);
+  background: color-mix(in srgb, var(--tone) 12%, transparent);
+  text-shadow: 0 0 8px var(--tone);
+}
+
+.verdict-banner strong { letter-spacing: 0.16em; }
+.verdict-banner span { margin-left: auto; color: var(--text-dim); text-shadow: none; font-size: 0.8rem; }
+
+.result-summary {
+  margin: 10px 0;
+  font-size: 0.98rem;
+}
+
+.ioc-matches {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.ioc-matches li {
+  padding: 10px 12px;
+  background: rgba(2, 20, 23, 0.55);
+  border-left: 3px solid var(--tone);
+}
+
+.ioc-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ioc-head code {
+  color: var(--frame-bright);
+  font-size: 0.9rem;
+  word-break: break-all;
+}
+
+.ioc-tags { display: flex; gap: 6px; }
+
+.ioc-tags span {
+  padding: 0 7px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  border: 1px solid var(--aqua-soft);
+  color: var(--aqua);
+}
+
+.ioc-tags .ioc-sev { color: var(--tone); border-color: var(--tone); }
+
+.ioc-note { margin: 4px 0 0; font-size: 0.92rem; color: var(--text); }
+
+.ioc-line {
+  margin: 4px 0 0;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  word-break: break-all;
+}
+
+.ioc-line span { color: var(--aqua); }
+
 /* ---------- Responsive ---------- */
 
 @media (max-width: 900px) {
@@ -1106,6 +1393,8 @@ code {
       'stats'
       'signal'
       'account'
+      'fraud'
+      'forensics'
       'threats';
   }
 
@@ -1157,6 +1446,16 @@ code {
 
   .stat-value {
     font-size: 1.5rem;
+  }
+
+  .mfa-grid,
+  .fraud-form {
+    grid-template-columns: 1fr;
+  }
+
+  .fraud-result {
+    flex-direction: column;
+    align-items: stretch;
   }
 }
 
