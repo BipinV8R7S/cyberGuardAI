@@ -32,7 +32,8 @@ export default function ForensicsScanner() {
     setBusy(true);
     setError(null);
     try {
-      setResult(await post('/api/forensics/scan', { logs }));
+      // /report = detection + attack trace-back (timeline, vector) + remediation plan.
+      setResult(await post('/api/forensics/report', { logs }));
     } catch (err) {
       setError(err.message);
       setResult(null);
@@ -40,6 +41,8 @@ export default function ForensicsScanner() {
       setBusy(false);
     }
   };
+
+  const fmt = (iso) => (iso ? new Date(iso).toLocaleString([], { hour12: false }) : '—');
 
   const onFile = (e) => {
     const file = e.target.files?.[0];
@@ -108,6 +111,65 @@ export default function ForensicsScanner() {
                 </li>
               ))}
             </ul>
+          )}
+
+          {result.timeline?.length > 0 && (
+            <section className="report-block">
+              <h4 className="report-head">ATTACK TRACE-BACK</h4>
+              <div className="trace-meta">
+                <span>CONFIDENCE <strong>{result.confidence}</strong></span>
+                <span>FIRST SEEN <strong>{fmt(result.firstSeen)}</strong></span>
+                <span>LAST SEEN <strong>{fmt(result.lastSeen)}</strong></span>
+              </div>
+
+              {result.likelyVectors?.length > 0 && (
+                <div className="vectors">
+                  <span className="field-label">LIKELY DELIVERY VECTOR</span>
+                  {result.likelyVectors.map((v) => (
+                    <div key={v.vector} className="vector-row">
+                      <strong>{v.vector}</strong>
+                      <span>{v.note}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <ol className="timeline">
+                {result.timeline.map((e, i) => (
+                  <li key={`${e.line}-${i}`} className={`tone-${SEVERITY_TONE[e.severity]}`}>
+                    <time>{e.ts ? fmt(e.ts) : `line ${e.line}`}</time>
+                    <code>{e.indicator}</code>
+                    <span className="tl-text">{e.text}</span>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          )}
+
+          {result.remediation?.length > 0 && (
+            <section className="report-block">
+              <h4 className="report-head">
+                {result.verdict === 'clean' ? 'HARDENING RECOMMENDATIONS' : 'RESPONSE PLAN — TRACE · REMOVE · DEFEND'}
+              </h4>
+              <div className="remediation">
+                {result.remediation.map((phase) => (
+                  <div key={phase.key} className={`phase phase-${phase.key}`}>
+                    <div className="phase-head">
+                      <span className="phase-label">{phase.label}</span>
+                      <span className="phase-note">{phase.note}</span>
+                    </div>
+                    <ol>
+                      {phase.steps.map((s) => (
+                        <li key={s.title}>
+                          <strong>{s.title}</strong>
+                          <p>{s.detail}</p>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                ))}
+              </div>
+            </section>
           )}
         </div>
       )}
