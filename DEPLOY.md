@@ -37,16 +37,20 @@ docker run -p 8080:8080 cyberguardai
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `8080` (image) | Port to listen on |
-| `DATA_FILE` | `/tmp/cyberguard-db.json` | JSON store path. Cloud Run's filesystem is ephemeral — mount a volume or point this at a database-backed path for persistence. |
+| `DATABASE_URL` | — | PostgreSQL connection string. **Set this for production** — accounts, activity and threats then persist across restarts and across instances. Tables are created and demo threats seeded automatically on first start. |
+| `DATABASE_SSL` | (ssl on) | Set to `disable` for a non-TLS connection (e.g. a sidecar/local Postgres). Otherwise SSL is used with `rejectUnauthorized: false`, which matches most managed providers (Cloud SQL, Neon, Supabase, RDS). |
+| `DATA_FILE` | `/tmp/cyberguard-db.json` | JSON store path, used **only when `DATABASE_URL` is unset**. Cloud Run's filesystem is ephemeral, so this resets on cold start — use `DATABASE_URL` for real persistence. |
 | `DEMO_PASSWORD` | `CyberGuard!2026` | Password for the seeded demo account |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | — | Send real password-reset emails (otherwise codes are logged) |
 | `STATIC_DIR` | `/app/frontend/dist` (image) | Built frontend to serve |
 
 ## Notes
 
-- **State is per-instance.** The JSON store is not shared across Cloud Run
-  instances and resets on cold start. Fine for a demo; back it with a real
-  database for production use.
+- **Persistence.** Set `DATABASE_URL` to a managed PostgreSQL instance
+  (Cloud SQL, Neon, Supabase, RDS, …) and state is shared across all Cloud Run
+  instances and survives cold starts. Without it, the JSON store is per-instance
+  and resets on cold start — fine for a demo only. For Cloud SQL, add the
+  connection with `--add-cloudsql-instances` and point `DATABASE_URL` at it.
 - **Memory:** the ML models load into memory per request via a Python
   subprocess; 1 GiB is a comfortable floor.
 - The container pre-trains the fraud models at build time, so the first

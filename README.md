@@ -65,9 +65,24 @@ All dashboard panels are backed by working API endpoints — nothing is faked.
 
 ### Optional configuration
 
+- `DATABASE_URL` — PostgreSQL connection string. When set, accounts, activity and threats are stored in Postgres and **persist across restarts and across instances**. When unset, the app falls back to the file/in-memory store below.
+- `DATABASE_SSL` — set to `disable` to connect to Postgres without TLS (e.g. a local container). Any other value (or unset) uses SSL with `rejectUnauthorized: false`, which suits most managed Postgres providers.
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` — send real reset emails (otherwise codes are logged to the console in dev).
-- `DATA_FILE` — path to the JSON data store.
+- `DATA_FILE` — path to the JSON data store (used only when `DATABASE_URL` is not set).
 - `PYTHON` — Python executable used to run the fraud model (default `python3`).
+
+### Persistence
+
+Set `DATABASE_URL` to point at any PostgreSQL database and the backend creates
+its tables and seeds the demo threats on first start:
+
+```bash
+export DATABASE_URL="postgres://user:pass@host:5432/cyberguard"
+npm --prefix backend start
+```
+
+Without `DATABASE_URL` the backend uses a JSON file (or memory) store, which is
+fine for local demos but resets on cold start.
 
 ## HackTron focus
 

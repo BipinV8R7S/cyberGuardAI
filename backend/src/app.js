@@ -13,11 +13,11 @@ import { createForensicsRouter } from './routes/forensics.js';
 
 export const DEMO_EMAIL = 'user@example.com';
 
-/** Creates the demo account on an empty store (development only). */
+/** Creates the demo account if it does not already exist. */
 export async function seedDemoUser(store, password) {
-  if (store.getUser(DEMO_EMAIL)) return false;
-  store.createUser(DEMO_EMAIL, await hashPassword(password));
-  store.addActivity(DEMO_EMAIL, 'account_created', 'seed');
+  if (await store.getUser(DEMO_EMAIL)) return false;
+  await store.createUser(DEMO_EMAIL, await hashPassword(password));
+  await store.addActivity(DEMO_EMAIL, 'account_created', 'seed');
   return true;
 }
 
