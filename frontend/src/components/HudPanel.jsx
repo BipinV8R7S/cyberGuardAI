@@ -1,17 +1,18 @@
-export default function HudPanel({ code, title, accent = 'cyan', className = '', children, aside }) {
+export default function HudPanel({ code, title, accent = 'cyan', variant = 'line', className = '', children, aside }) {
   return (
-    <section className={`hud-panel accent-${accent} ${className}`}>
-      <span className="corner tl" aria-hidden="true" />
-      <span className="corner tr" aria-hidden="true" />
-      <span className="corner bl" aria-hidden="true" />
-      <span className="corner br" aria-hidden="true" />
-      <header className="hud-panel-head">
-        {code && <span className="hud-code">{code}</span>}
-        <h2>{title}</h2>
-        <span className="hud-rule" aria-hidden="true" />
-        {aside}
-      </header>
-      <div className="hud-panel-body">{children}</div>
-    </section>
+    <div className={`hud-frame accent-${accent} frame-${variant} ${className}`}>
+      <section className="hud-panel">
+        <header className="hud-panel-head">
+          <span className="callout-node" aria-hidden="true" />
+          <span className="callout-line" aria-hidden="true" />
+          {code && <span className="hud-code">{code}</span>}
+          <h2>{title}</h2>
+          <span className="hud-rule" aria-hidden="true" />
+          {aside ?? <span className="hatch" aria-hidden="true" />}
+        </header>
+        <div className="hud-panel-body">{children}</div>
+        <span className="frame-tab" aria-hidden="true" />
+      </section>
+    </div>
   );
 }

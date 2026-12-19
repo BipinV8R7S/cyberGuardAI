@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import HudPanel from './components/HudPanel';
 import RingGauge, { riskLevel } from './components/RingGauge';
 import Clock from './components/Clock';
+import SignalBars from './components/SignalBars';
+import WarnIcon from './components/WarnIcon';
 
 async function postJSON(url, body) {
   const res = await fetch(url, {
@@ -130,25 +132,34 @@ function App() {
 
       {linkDown && (
         <div className="alert-banner" role="alert">
-          <span className="alert-icon" aria-hidden="true">!</span>
+          <WarnIcon size={26} />
           Backend unreachable. Start it with <code>npm --prefix backend run dev</code> on port 4000.
         </div>
       )}
 
       <main className="dashboard-grid">
-        <HudPanel code="01" title="Overall Risk Score" accent="orange" className="summary-card">
+        <HudPanel code="01" title="Overall Risk Score" variant="bright" className="summary-card">
           {loading ? (
             <p className="loading-text">Calibrating sensors<span className="blink">_</span></p>
           ) : (
             <div className="summary-body">
-              <RingGauge value={overall} label="RISK INDEX" size={230} />
+              <RingGauge value={overall} label="RISK INDEX" size={260} stroke={12} radar />
               {overallLevel && (
                 <div className={`level-badge tone-${overallLevel.tone}`}>
+                  {overallLevel.tone !== 'cyan' && <WarnIcon />}
                   THREAT LEVEL // {overallLevel.label}
                 </div>
               )}
               <p className="summary-text">{riskSummary?.summary}</p>
             </div>
+          )}
+        </HudPanel>
+
+        <HudPanel code="04" title="Threat Signal" className="signal-card">
+          {loading ? (
+            <p className="loading-text">Acquiring signal<span className="blink">_</span></p>
+          ) : (
+            <SignalBars items={threats} />
           )}
         </HudPanel>
 
@@ -175,7 +186,7 @@ function App() {
           </div>
         </div>
 
-        <HudPanel code="02" title="Security Console" className="account-card"
+        <HudPanel code="02" title="Security Console" variant="bright" className="account-card"
           aside={<span className={`lock-chip ${locked ? 'is-locked' : ''}`}>{locked ? '🔒 LOCKED' : '🔓 UNLOCKED'}</span>}>
           <label className="field">
             <span className="field-label">TARGET ACCOUNT // EMAIL</span>
@@ -238,10 +249,13 @@ function App() {
                         <span className="threat-id">{item.id.toUpperCase()}</span>
                         <span className="threat-category">{item.category}</span>
                       </div>
-                      <RingGauge value={item.riskScore} size={78} stroke={5} showTicks={false} />
+                      <RingGauge value={item.riskScore} size={78} stroke={5} />
                     </div>
                     <h3>{item.title}</h3>
-                    <div className="threat-level">{level.label}</div>
+                    <div className="threat-level">
+                      {level.tone === 'red' && <WarnIcon size={14} />}
+                      {level.label}
+                    </div>
                     <ul className="indicator-list" aria-label="Indicators">
                       {item.indicators.map((ind) => (
                         <li key={ind}>{ind}</li>
