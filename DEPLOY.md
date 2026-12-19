@@ -24,6 +24,68 @@ gcloud run deploy cyberguardai \
 `cloudbuild.yaml` is included for a build-push-deploy pipeline; adjust the
 `_SERVICE`, `_REGION` and `_REPO` substitutions to match your project.
 
+## Cloud Run with a persistent database (recommended for production)
+
+The simplest persistent setup is a free serverless Postgres (e.g.
+[Neon](https://neon.tech)) with the connection string stored in Secret
+Manager, so the password never lands in a command history, a file, or the
+service config.
+
+1. **Create the database.** Sign up for a free Postgres (Neon, Supabase, …)
+   and copy its connection string. It looks like:
+
+   ```
+   postgres://USER:PASSWORD@ep-xxx.region.aws.neon.tech/dbname?sslmode=require
+   ```
+
+   The app's default SSL mode (`rejectUnauthorized: false`) works with these
+   providers as-is, so leave `DATABASE_SSL` unset.
+
+2. **Store it as a secret** (the value is read from stdin, not the argument
+   list, so it stays out of your shell history):
+
+   ```bash
+   printf '%s' 'postgres://USER:PASSWORD@ep-xxx.region.aws.neon.tech/dbname?sslmode=require' \
+     | gcloud secrets create cyberguard-db-url --data-file=-
+   ```
+
+   To rotate it later, add a new version:
+
+   ```bash
+   printf '%s' 'postgres://NEW_CONNECTION_STRING' \
+     | gcloud secrets versions add cyberguard-db-url --data-file=-
+   ```
+
+3. **Grant the Cloud Run runtime service account access** to the secret
+   (replace `PROJECT_NUMBER`):
+
+   ```bash
+   gcloud secrets add-iam-policy-binding cyberguard-db-url \
+     --member="serviceAccount:PROJECT_NUMBER-compute@developer.gserviceaccount.com" \
+     --role="roles/secretmanager.secretAccessor"
+   ```
+
+4. **Deploy, injecting the secret as `DATABASE_URL`:**
+
+   ```bash
+   gcloud run deploy cyberguardai \
+     --source . \
+     --region europe-west1 \
+     --allow-unauthenticated \
+     --port 8080 \
+     --memory 1Gi \
+     --set-secrets=DATABASE_URL=cyberguard-db-url:latest
+   ```
+
+On first boot the backend creates its tables and seeds the demo threats;
+after that every account, activity record and threat persists across restarts
+and across instances.
+
+> **Cloud SQL alternative:** create a Postgres instance, store its connection
+> string the same way, and add `--add-cloudsql-instances=PROJECT:REGION:INSTANCE`
+> to the deploy command. Cloud SQL has no free tier, so Neon/Supabase is the
+> cheaper choice for a demo.
+
 ## Any Docker host
 
 ```bash
