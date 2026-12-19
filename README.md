@@ -9,9 +9,10 @@ CyberGuard AI is a cybersecurity and fraud risk intelligence platform scaffolded
 
 ## Get started
 
-1. `cd cyberGuardAI` (the cloned repository)
-2. `npm run install:all`
-3. `npm run dev`
+1. `git clone https://github.com/BipinV8R7S/cyberGuardAI.git`
+2. `cd cyberGuardAI`
+3. `npm run install:all`
+4. `npm run dev`
 
 ## Features
 
