@@ -8,8 +8,8 @@ const sampleUser = {
   mfaEnabled: false,
   locked: false,
   recentActivity: [
-    { ts: Date.now() - 1000 * 60 * 60, action: 'login', source: 'web' },
-    { ts: Date.now() - 1000 * 60 * 20, action: 'change_password', source: 'web' }
+    { ts: Date.now() - 1000 * 60 * 20, action: 'change_password', source: 'web' },
+    { ts: Date.now() - 1000 * 60 * 60, action: 'login', source: 'web' }
   ]
 };
 

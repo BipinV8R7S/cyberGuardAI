@@ -5,3 +5,8 @@ dist
 
 backend/node_modules
 frontend/node_modules
+
+# Trained ML model artifacts
+backend/ml/models/
+__pycache__/
+.pytest_cache/

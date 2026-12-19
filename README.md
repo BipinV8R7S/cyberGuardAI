@@ -9,7 +9,7 @@ CyberGuard AI is a cybersecurity and fraud risk intelligence platform scaffolded
 
 ## Get started
 
-1. `cd /home/kali/Documents/CyberGuardAI`
+1. `cd cyberGuardAI` (the cloned repository)
 2. `npm run install:all`
 3. `npm run dev`
 

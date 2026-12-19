@@ -61,7 +61,7 @@ def train_and_save(output_dir='models'):
     # Train XGBoost if available
     try:
         import xgboost as xgb
-        xgb_clf = xgb.XGBClassifier(use_label_encoder=False, eval_metric='logloss', random_state=1)
+        xgb_clf = xgb.XGBClassifier(eval_metric='logloss', random_state=1)
         xgb_clf.fit(X_train, y_train)
         y_pred2 = xgb_clf.predict(X_test)
         print('XGBoost classification report:')
