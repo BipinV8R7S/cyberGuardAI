@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+backend/data
+backend/ml/models
+**/__pycache__
+**/.pytest_cache
+.git
+.github
+*.md
+!backend/ml/README.md
+tests
+frontend-*.png
