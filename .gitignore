@@ -10,3 +10,7 @@ frontend/node_modules
 backend/ml/models/
 __pycache__/
 .pytest_cache/
+
+# Local docker verification artifacts (never committed)
+Dockerfile.verify
+ccr-ca.crt

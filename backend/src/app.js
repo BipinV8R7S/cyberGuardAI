@@ -1,4 +1,6 @@
 import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
 import cors from 'cors';
 import { createStore } from './store.js';
 import { createMailer } from './lib/mailer.js';
@@ -23,7 +25,8 @@ export function createApp({
   store = createStore(null),
   mailer = createMailer({}),
   exposeDevTokens = false,
-  fraudScore
+  fraudScore,
+  staticDir = null
 } = {}) {
   const app = express();
 
@@ -31,18 +34,31 @@ export function createApp({
   app.use(cors());
   app.use(express.json({ limit: '32kb' }));
 
+  // Health check — used by CI and container/orchestrator probes.
+  app.get(['/api/health', '/healthz'], (req, res) => {
+    res.json({ service: 'CyberGuard AI backend', status: 'online', mailConfigured: mailer.configured });
+  });
+
   app.use('/api/threat-intel', createThreatIntelRouter({ store }));
   app.use('/api/accounts', createAccountsRouter({ store, mailer, exposeDevTokens }));
   app.use('/api/fraud', createFraudRouter(fraudScore ? { score: fraudScore } : {}));
   app.use('/api/forensics', createForensicsRouter());
 
-  app.get('/', (req, res) => {
-    res.json({ service: 'CyberGuard AI backend', status: 'online', mailConfigured: mailer.configured });
-  });
-
+  // Unknown API routes get JSON 404 (before the SPA fallback below).
   app.use('/api', (req, res) => {
     res.status(404).json({ error: 'Not found' });
   });
+
+  const indexHtml = staticDir ? path.join(staticDir, 'index.html') : null;
+  if (indexHtml && fs.existsSync(indexHtml)) {
+    // Production: serve the built frontend and let the SPA handle client routes.
+    app.use(express.static(staticDir));
+    app.get(/^(?!\/api\/).*/, (req, res) => res.sendFile(indexHtml));
+  } else {
+    app.get('/', (req, res) => {
+      res.json({ service: 'CyberGuard AI backend', status: 'online', mailConfigured: mailer.configured });
+    });
+  }
 
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {
