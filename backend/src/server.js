@@ -5,6 +5,7 @@ import { createApp, seedDemoUser, DEMO_EMAIL } from './app.js';
 import { createStore, createPostgresStore } from './store.js';
 import { createMailer } from './lib/mailer.js';
 import { getFraudWorker } from './routes/fraud.js';
+import { createGlobalThreats } from './lib/globalThreats.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Cloud Run and most PaaS inject PORT (commonly 8080); default to 4000 locally.
@@ -49,8 +50,13 @@ if (await seedDemoUser(store, demoPassword)) {
   console.log(`Seeded demo account ${DEMO_EMAIL}`);
 }
 
+// Live threat feeds: start loading now so the Global Threat Map opens with data.
+const globalThreats = createGlobalThreats();
+globalThreats.warm();
+
 const app = createApp({
   store,
+  globalThreats,
   mailer,
   exposeDevTokens: !isProduction && !mailer.configured,
   staticDir: haveStatic ? staticDir : null

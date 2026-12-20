@@ -1,0 +1,432 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import useCommandTheme from './useCommandTheme';
+import HudPanel from '../components/HudPanel';
+import ThreatGlobe from '../components/ThreatGlobe';
+import Clock from '../components/Clock';
+import { get } from '../api';
+import './global.css';
+
+const REFRESH_MS = 30_000;
+const NEW_FOR_MS = 5 * 60_000;
+
+const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+const full = new Intl.NumberFormat('en-US');
+const fmt = (n, big = false) => (n == null ? '—' : big && n >= 10_000 ? compact.format(n) : full.format(n));
+
+export function timeAgo(iso, now = Date.now()) {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return '';
+  const s = Math.max(0, Math.round((now - t) / 1000));
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86400)}d ago`;
+}
+
+const EVENT_META = {
+  ransomware: { label: 'RANSOMWARE', tone: 'red', advice: 'Leak-site claim. If you work with this organisation, expect phishing that uses the stolen data; verify requests out of band.' },
+  attack: { label: 'ATTACK', tone: 'orange', advice: 'Reported in the press. Watch for official notices before acting on emails about it.' },
+  exploit: { label: 'EXPLOITED', tone: 'amber', advice: null }, // uses CISA's required action
+  breach: { label: 'BREACH', tone: 'violet', advice: 'If you have an account there, change that password (and anywhere you reused it) and turn on two-factor sign-in.' },
+  botnet: { label: 'BOTNET C2', tone: 'red', advice: 'Live malware command server. Network teams should block this address at the firewall.' },
+  malware: { label: 'MALWARE', tone: 'orange', advice: 'New sample seen in the wild. Keep antivirus definitions current and do not open unexpected attachments.' }
+};
+
+function StatTile({ label, value, tone = 'cyan', hint, onClick, active }) {
+  const body = (
+    <>
+      <span className="gtm-stat-value">{value}</span>
+      <span className="gtm-stat-label">{label}</span>
+    </>
+  );
+  return onClick ? (
+    <button type="button" className={`gtm-stat tone-${tone} is-link ${active ? 'active' : ''}`} title={hint ? `${hint} — click to show these events` : 'Click to show these events'} onClick={onClick}>
+      {body}
+    </button>
+  ) : (
+    <div className={`gtm-stat tone-${tone}`} title={hint}>{body}</div>
+  );
+}
+
+function BarList({ items, valueKey, labelKey = 'name', sub, onPick, activeName }) {
+  const max = items.reduce((m, x) => Math.max(m, x[valueKey]), 0) || 1;
+  return (
+    <ol className={`gtm-bars ${onPick ? 'pickable' : ''}`}>
+      {items.map((x) => (
+        <li key={x[labelKey]} className={activeName === x[labelKey] ? 'active' : ''}
+          {...(onPick ? {
+            role: 'button', tabIndex: 0, title: 'Show on the globe',
+            onClick: () => onPick(x[labelKey]),
+            onKeyDown: (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onPick(x[labelKey]); } }
+          } : {})}>
+          <div className="gtm-bar-row">
+            <span className="gtm-bar-name">{x[labelKey]}</span>
+            <span className="gtm-bar-value">{x[valueKey]}</span>
+          </div>
+          <div className="gtm-bar-track"><i style={{ width: `${(100 * x[valueKey]) / max}%` }} /></div>
+          {sub && <div className="gtm-bar-sub">{sub(x)}</div>}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export default function GlobalThreatMap() {
+  useCommandTheme();
+  const [snap, setSnap] = useState(null);
+  const [error, setError] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [pulses, setPulses] = useState([]);
+  const [now, setNow] = useState(Date.now());
+  const [filter, setFilter] = useState('all');
+  const [focus, setFocus] = useState(null); // { kind: 'group' | 'sector', value }
+  const [layers, setLayers] = useState({ arcs: true, spikes: true, labels: true });
+  const [spin, setSpin] = useState(true);
+  const [speed, setSpeed] = useState(0.3);
+  const globeCtl = useRef(null);
+  const streamRef = useRef(null);
+  const firstSeen = useRef(new Map()); // event id -> first time this page saw it
+  const loadedOnce = useRef(false);
+
+  const load = useCallback(async () => {
+    try {
+      const data = await get('/api/global/snapshot');
+      const t = Date.now();
+      const fresh = [];
+      for (const e of data.events) {
+        if (!firstSeen.current.has(e.id)) {
+          // Events present on the first load are not "new" to this viewer.
+          firstSeen.current.set(e.id, loadedOnce.current ? t : 0);
+          if (loadedOnce.current) fresh.push(e);
+        }
+      }
+      loadedOnce.current = true;
+      if (fresh.length) {
+        const where = new Map(data.countries.map((c) => [c.code, c]));
+        setPulses(fresh.map((e) => where.get(e.country)).filter(Boolean).map((c, i) => ({ lat: c.lat, lng: c.lng, id: `${c.code}-${t}-${i}` })));
+      }
+      setSnap(data);
+      setError(null);
+    } catch (err) {
+      setError(err.message);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+    const poll = setInterval(load, REFRESH_MS);
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => { clearInterval(poll); clearInterval(tick); };
+  }, [load]);
+
+  // Keep a steady pulse on the five most-hit countries, plus bursts for new events.
+  const ambientPulses = useMemo(() => (snap?.countries || []).slice(0, 5).map((c) => ({ lat: c.lat, lng: c.lng, id: `hot-${c.code}` })), [snap]);
+  const allPulses = useMemo(() => [...ambientPulses, ...pulses], [ambientPulses, pulses]);
+  useEffect(() => {
+    if (!pulses.length) return undefined;
+    const t = setTimeout(() => setPulses([]), 9000);
+    return () => clearTimeout(t);
+  }, [pulses]);
+
+  const t = snap?.totals;
+  const country = snap?.countries.find((c) => c.code === selected);
+  const liveSources = snap?.sources.filter((s) => s.ok).length ?? 0;
+  const matchesFocus = (e) => !focus
+    || (focus.kind === 'group' && (e.group === focus.value || e.claimedBy === focus.value))
+    || (focus.kind === 'sector' && e.sector === focus.value);
+  // Drill-downs search the full recent-victim list as well as the live mix.
+  const pool = useMemo(() => {
+    if (!snap) return [];
+    const seen = new Set(snap.events.map((e) => e.id));
+    const extra = (snap.victims || []).filter((v) => !seen.has(v.id));
+    return [...snap.events, ...extra].sort((x, y) => Date.parse(y.time) - Date.parse(x.time));
+  }, [snap]);
+  const events = (focus ? pool : snap?.events || []).filter((e) => (filter === 'all' || e.type === filter) && matchesFocus(e)).slice(0, focus ? 80 : undefined);
+  const countryEvents = country ? pool.filter((e) => e.country === country.code).slice(0, 8) : [];
+
+  // Countries to light up on the globe for the current group / sector focus.
+  const highlight = useMemo(() => {
+    if (!focus || !snap) return null;
+    const codes = snap.countries.filter((c) => (focus.kind === 'group'
+      ? c.groups.includes(focus.value)
+      : c.topSectors.some((x) => x.name === focus.value))).map((c) => c.code);
+    for (const e of pool) if (e.country && matchesFocus(e)) codes.push(e.country);
+    return new Set(codes);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus, snap, pool]);
+  const shownArcs = useMemo(() => (snap?.arcs || []).filter((a) => focus?.kind !== 'group' || a.group === focus.value), [snap, focus]);
+
+  const showType = (type) => {
+    setFilter((f) => (f === type ? 'all' : type));
+    streamRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+  const pickFocus = (kind, value) => {
+    setFocus((f) => (f && f.kind === kind && f.value === value ? null : { kind, value }));
+    setFilter('all');
+    setSelected(null);
+  };
+  const flyTo = (code) => { if (code) setSelected(code); };
+  const toggleLayer = (k) => setLayers((l) => ({ ...l, [k]: !l[k] }));
+  const isNew = (id) => {
+    const seen = firstSeen.current.get(id);
+    return seen > 0 && now - seen < NEW_FOR_MS;
+  };
+
+  return (
+    <div className="app-shell gtm-page">
+      <div className="bg-grid" aria-hidden="true" />
+      <div className="scanlines" aria-hidden="true" />
+
+      <header className="gtm-header">
+        <div>
+          <p className="eyebrow"><span className="eyebrow-code">CG/AI</span> Worldwide threat surveillance</p>
+          <h1 className="gtm-title">GLOBAL THREAT MAP</h1>
+          <p className="subtitle">Live ransomware claims, exploited vulnerabilities, breaches and botnet activity from public threat-intelligence feeds.</p>
+        </div>
+        <div className="gtm-header-status">
+          <div className={`link-status ${error ? 'down' : snap ? 'up' : 'syncing'}`}>
+            <span className="pulse-dot" aria-hidden="true" />
+            {error ? 'FEED LINK DOWN' : snap ? 'LIVE' : 'CONNECTING'}
+          </div>
+          <span className="gtm-updated">
+            {snap ? <>Updated {timeAgo(snap.generatedAt, now)} · {liveSources}/{snap.sources.length} feeds live</> : 'Contacting feeds…'}
+          </span>
+          <Clock />
+        </div>
+      </header>
+
+      {error && <div className="alert-banner" role="alert">Could not refresh live data ({error}). Showing the last data received; retrying every 30 seconds.</div>}
+
+      <main className="gtm-grid">
+        <section className="gtm-left">
+          <HudPanel code="A1" title="Live Totals" variant="bright">
+            {!t ? <p className="loading-text">Aggregating feeds<span className="blink">_</span></p> : (
+              <div className="gtm-stats">
+                <StatTile tone="red" label="Ransomware victims · 24h" onClick={() => showType('ransomware')} active={filter === 'ransomware'} value={fmt(t.ransomwareVictims24h)} hint="Organisations newly claimed on ransomware leak sites" />
+                <StatTile tone="red" label="Victims · 7 days" onClick={() => showType('ransomware')} active={filter === 'ransomware'} value={fmt(t.ransomwareVictims7d)} />
+                <StatTile tone="orange" label="Victims · 30 days" onClick={() => showType('ransomware')} active={filter === 'ransomware'} value={fmt(t.ransomwareVictims30d)} />
+                <StatTile tone="orange" label="Active ransomware groups" value={fmt(t.activeGroups30d)} hint="Groups that posted a victim in the last 30 days" />
+                <StatTile label="Countries hit · 30d" value={fmt(t.countriesHit30d)} hint="Reset the globe view"
+                  onClick={() => { setFocus(null); setSelected(null); setFilter('all'); globeCtl.current?.reset(); }} />
+                <StatTile label="Leak-site victims · all time" value={fmt(t.allTimeVictims, true)} hint={`${fmt(t.trackedGroups)} groups tracked by ransomware.live`} />
+                <StatTile tone="amber" label="New exploited CVEs · 30d" onClick={() => showType('exploit')} active={filter === 'exploit'} value={fmt(t.kevAdded30d)} hint={`${fmt(t.kevTotal)} in CISA's catalogue, ${fmt(t.kevRansomware)} used by ransomware`} />
+                <StatTile tone="violet" label="Records exposed · 30d" onClick={() => showType('breach')} active={filter === 'breach'} value={fmt(t.recordsExposed30d, true)} hint={`${fmt(t.breachesAdded30d)} breaches disclosed in the last 30 days`} />
+                <StatTile tone="red" label="Botnet C2 online" onClick={() => showType('botnet')} active={filter === 'botnet'} value={fmt(t.c2Online)} hint={`${fmt(t.c2Tracked)} servers on abuse.ch's Feodo blocklist`} />
+                <StatTile tone="orange" label="Malware IOCs · 24h" onClick={() => showType('malware')} active={filter === 'malware'} value={snap.abuseKeyConfigured ? fmt(t.iocs24h) : 'KEY'} hint={snap.abuseKeyConfigured ? `${fmt(t.malwareFamilies24h)} malware families` : 'Needs an abuse.ch key'} />
+              </div>
+            )}
+          </HudPanel>
+
+          <HudPanel code="A2" title="Most Active Ransomware Groups" accent="orange" aside={<span className="hud-meta">30 DAYS</span>}>
+            {snap ? (
+              <BarList items={snap.ransomware.topGroups.slice(0, 8)} valueKey="victims30d"
+                onPick={(g) => pickFocus('group', g)} activeName={focus?.kind === 'group' ? focus.value : null}
+                sub={(g) => `${g.victims7d} this week · ${g.countries} countr${g.countries === 1 ? 'y' : 'ies'} · last ${timeAgo(g.lastSeen, now)}`} />
+            ) : <p className="loading-text">Loading<span className="blink">_</span></p>}
+          </HudPanel>
+
+          <HudPanel code="A3" title="Targeted Sectors" aside={<span className="hud-meta">30 DAYS</span>}>
+            {snap ? <BarList items={snap.ransomware.topSectors} valueKey="count"
+              onPick={(x) => pickFocus('sector', x)} activeName={focus?.kind === 'sector' ? focus.value : null} /> : <p className="loading-text">Loading<span className="blink">_</span></p>}
+          </HudPanel>
+        </section>
+
+        <section className="gtm-center">
+          <div className="gtm-globe-frame">
+            <span className="gtm-corner tl" /><span className="gtm-corner tr" /><span className="gtm-corner bl" /><span className="gtm-corner br" />
+            {snap ? (
+              <ThreatGlobe countries={snap.countries} arcs={shownArcs} pulses={allPulses} selected={selected} onSelect={setSelected}
+                highlight={highlight} layers={layers} spin={spin} speed={speed} controlRef={globeCtl} />
+            ) : (
+              <p className="loading-text gtm-globe-loading">Initialising orbital view<span className="blink">_</span></p>
+            )}
+            <div className="gtm-legend">
+              <span><i className="lg-mesh" /> No claims</span>
+              <span><i className="lg-hot" /> Ransomware victims (30d)</span>
+              <span><i className="lg-arc" /> Same group, consecutive victims</span>
+              <span><i className="lg-ring" /> New event</span>
+            </div>
+            <div className="gtm-hint">Drag to rotate · scroll to zoom · click a country</div>
+            <div className="gtm-toolbar" role="toolbar" aria-label="Globe controls">
+              <button type="button" className={spin ? 'active' : ''} onClick={() => setSpin((v) => !v)} title="Slow auto-rotation">{spin ? '❚❚ SPIN' : '▶ SPIN'}</button>
+              {[['SLOW', 0.15], ['MED', 0.3], ['FAST', 0.9]].map(([l, v]) => (
+                <button key={l} type="button" className={speed === v ? 'active' : ''} onClick={() => { setSpeed(v); setSpin(true); }}>{l}</button>
+              ))}
+              <span className="gtm-toolbar-sep" />
+              <button type="button" onClick={() => globeCtl.current?.zoom(0.75)} title="Zoom in">＋</button>
+              <button type="button" onClick={() => globeCtl.current?.zoom(1.33)} title="Zoom out">－</button>
+              <button type="button" onClick={() => { setSelected(null); globeCtl.current?.reset(); }} title="Reset view">RESET</button>
+              <span className="gtm-toolbar-sep" />
+              {[['arcs', 'ARCS'], ['spikes', 'SPIKES'], ['labels', 'LABELS']].map(([k, l]) => (
+                <button key={k} type="button" className={layers[k] ? 'active' : ''} onClick={() => toggleLayer(k)}>{l}</button>
+              ))}
+            </div>
+            {focus && (
+              <div className="gtm-focus">
+                {focus.kind === 'group' ? 'GROUP' : 'SECTOR'}: <b>{focus.value}</b> · {highlight?.size ?? 0} countries
+                <button type="button" onClick={() => setFocus(null)} aria-label="Clear focus">✕</button>
+              </div>
+            )}
+          </div>
+
+          {country ? (
+            <HudPanel code="C1" title={`Country Report — ${country.name}`} variant="bright"
+              aside={<button type="button" className="gtm-close" onClick={() => setSelected(null)}>CLOSE ✕</button>}>
+              <div className="gtm-country">
+                <div className="gtm-stats compact">
+                  <StatTile tone="red" label="Victims · 24h" value={country.victims24h} />
+                  <StatTile tone="red" label="Victims · 7d" value={country.victims7d} />
+                  <StatTile tone="orange" label="Victims · 30d" value={country.victims30d} />
+                  <StatTile tone="amber" label="Press-reported · 30d" value={country.attacks30d} />
+                  <StatTile label="Botnet C2 online" value={country.c2Online} />
+                </div>
+                <div className="gtm-country-lists">
+                  <div><h4>Groups active here</h4><p>{country.groups.length ? country.groups.join(' · ') : 'None in the last 30 days'}</p></div>
+                  <div><h4>Most targeted sectors</h4><p>{country.topSectors.length ? country.topSectors.map((s) => `${s.name} (${s.count})`).join(' · ') : 'Not reported'}</p></div>
+                </div>
+                {countryEvents.length > 0 && (
+                  <div>
+                    <h4 className="gtm-subhead">Latest events here</h4>
+                    <ul className="gtm-mini-events">
+                      {countryEvents.map((e) => (
+                        <li key={e.id}>
+                          <span className={`gtm-chip tone-${EVENT_META[e.type].tone}`}>{EVENT_META[e.type].label}</span>
+                          {e.url ? <a href={e.url} target="_blank" rel="noopener noreferrer">{e.title}</a> : e.title}
+                          <span className="gtm-event-time">{timeAgo(e.time, now)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </HudPanel>
+          ) : (
+            <p className="gtm-select-hint">Select a country on the globe for its threat report.</p>
+          )}
+        </section>
+
+        <section className="gtm-right">
+          <div ref={streamRef} />
+          <HudPanel code="B1" title="Live Event Stream" variant="bright" accent="orange"
+            aside={<span className="hud-meta">{events.length} EVENTS</span>}>
+            <div className="gtm-filters" role="group" aria-label="Filter events">
+              {['all', 'ransomware', 'attack', 'exploit', 'breach', 'botnet', 'malware'].map((f) => (
+                <button key={f} type="button" className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>
+                  {f === 'all' ? 'ALL' : EVENT_META[f].label}
+                </button>
+              ))}
+            </div>
+            <ol className="gtm-events">
+              {!snap && <li className="loading-text">Listening<span className="blink">_</span></li>}
+              {snap && events.length === 0 && <li className="gtm-empty">No events match{focus ? ` ${focus.value}` : ''} right now.</li>}
+              {events.map((e) => {
+                const meta = EVENT_META[e.type];
+                const where = e.country && snap.countries.find((c) => c.code === e.country);
+                return (
+                  <li key={e.id} className={`gtm-event tone-${meta.tone} ${isNew(e.id) ? 'is-new' : ''} ${where ? 'is-link' : ''} ${where && where.code === selected ? 'active' : ''}`}
+                    onClick={(ev) => { if (where && !ev.target.closest('a, button')) flyTo(where.code); }}
+                    title={where ? `Click to show ${where.name} on the globe` : undefined}>
+                    <div className="gtm-event-top">
+                      <span className="gtm-chip">{meta.label}</span>
+                      {isNew(e.id) && <span className="gtm-new">NEW</span>}
+                      <span className="gtm-event-time">{timeAgo(e.time, now)}</span>
+                    </div>
+                    <div className="gtm-event-title">
+                      {e.url ? <a href={e.url} target="_blank" rel="noopener noreferrer">{e.title}</a> : e.title}
+                    </div>
+                    <div className="gtm-event-detail">
+                      {e.detail}
+                      {where && <button type="button" className="gtm-where" onClick={() => flyTo(where.code)}>◎ {where.name}</button>}
+                      {e.group && focus?.value !== e.group && <button type="button" className="gtm-where" onClick={() => pickFocus('group', e.group)}>⌖ {e.group}</button>}
+                    </div>
+                    <div className="gtm-event-advice">{e.action || meta.advice}</div>
+                  </li>
+                );
+              })}
+            </ol>
+          </HudPanel>
+        </section>
+
+        <section className="gtm-bottom">
+          <HudPanel code="D1" title="Newly Exploited Vulnerabilities" accent="orange" aside={<span className="hud-meta">CISA KEV</span>}>
+            <ol className="gtm-list">
+              {(snap?.exploits || []).slice(0, 6).map((k) => (
+                <li key={k.cve}>
+                  <div className="gtm-list-top">
+                    <a href={k.url} target="_blank" rel="noopener noreferrer">{k.cve}</a>
+                    {k.ransomware && <span className="gtm-chip tone-red">USED BY RANSOMWARE</span>}
+                    <span className="gtm-event-time">{timeAgo(k.time, now)}</span>
+                  </div>
+                  <div className="gtm-list-title">{k.vendor} {k.product} — {k.name}</div>
+                  <div className="gtm-list-desc">{k.description}</div>
+                  <div className="gtm-event-advice"><b>Fix:</b> {k.action} <a href={k.url} target="_blank" rel="noopener noreferrer">Details</a>{k.dueDate ? ` · US federal deadline ${k.dueDate}` : ''}</div>
+                </li>
+              ))}
+            </ol>
+          </HudPanel>
+
+          <HudPanel code="D2" title="Breaches Disclosed" accent="orange" aside={<span className="hud-meta">XPOSEDORNOT</span>}>
+            <ol className="gtm-list">
+              {(snap?.breaches || []).slice(0, 6).map((b) => (
+                <li key={b.name}>
+                  <div className="gtm-list-top">
+                    <span className="gtm-list-name">{b.name}</span>
+                    {b.domain && <span className="gtm-muted">{b.domain}</span>}
+                    <span className="gtm-event-time">added {timeAgo(b.time, now)}</span>
+                  </div>
+                  <div className="gtm-list-title">{fmt(b.records)} records · {b.exposedData.slice(0, 5).join(', ')}</div>
+                  {b.exposedData.some((d) => /password/i.test(d)) && (
+                    <div className="gtm-event-advice"><b>Passwords leaked:</b> change yours there and anywhere you reused it.</div>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </HudPanel>
+
+          <HudPanel code="D3" title="New Malware in the Wild" accent="orange" aside={<span className="hud-meta">ABUSE.CH</span>}>
+            {snap && !snap.abuseKeyConfigured ? (
+              <p className="gtm-empty">
+                The live malware-sample and IOC feeds (MalwareBazaar, ThreatFox, URLhaus) need a free abuse.ch key.
+                Once it's configured on the server, new malware families and samples appear here.
+              </p>
+            ) : (
+              <>
+                <BarList items={snap?.malware.families.slice(0, 5) || []} valueKey="iocs" sub={(f) => f.threatType || ''} />
+                <ol className="gtm-list">
+                  {(snap?.malware.samples || []).slice(0, 4).map((s) => (
+                    <li key={s.sha256}>
+                      <div className="gtm-list-top">
+                        <a href={s.url} target="_blank" rel="noopener noreferrer">{s.family || 'Unclassified'}</a>
+                        <span className="gtm-muted">{s.fileType}</span>
+                        <span className="gtm-event-time">{timeAgo(s.time, now)}</span>
+                      </div>
+                      <div className="gtm-hash">{s.sha256}</div>
+                    </li>
+                  ))}
+                </ol>
+              </>
+            )}
+          </HudPanel>
+
+          <HudPanel code="D4" title="Feed Health" aside={<span className="hud-meta">{liveSources}/{snap?.sources.length ?? 0} LIVE</span>}>
+            <ul className="gtm-sources">
+              {(snap?.sources || []).map((s) => (
+                <li key={s.id} className={s.ok ? 'ok' : s.stale ? 'stale' : 'down'}>
+                  <span className="gtm-source-dot" aria-hidden="true" />
+                  <a href={s.home} target="_blank" rel="noopener noreferrer">{s.name}</a>
+                  <span className="gtm-event-time">
+                    {s.ok ? `updated ${timeAgo(s.updatedAt, now)}` : s.stale ? `stale · ${s.error}` : `down · ${s.error || 'loading'}`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="gtm-footnote">
+              Every figure is counted from these public feeds; nothing is estimated. Victim counts are organisations named on
+              ransomware leak sites, so the true number of attacks is higher.
+            </p>
+          </HudPanel>
+        </section>
+      </main>
+    </div>
+  );
+}

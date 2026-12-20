@@ -1,0 +1,373 @@
+import countries from 'world-countries';
+import { CachedSource, fetchJson } from './cachedSource.js';
+
+/**
+ * Live global threat picture built only from public threat-intelligence feeds.
+ * Nothing here is simulated: every number is counted from feed records, and
+ * every source reports its own freshness and errors.
+ *
+ *   ransomware.live  victims claimed on ransomware leak sites (dark web), press-reported attacks
+ *   CISA KEV         vulnerabilities confirmed as exploited in the wild
+ *   XposedOrNot      publicly disclosed data breaches
+ *   abuse.ch Feodo   botnet command-and-control servers
+ *   abuse.ch ThreatFox / MalwareBazaar / URLhaus  new malware, IOCs and malware URLs
+ *                    (only when ABUSECH_AUTH_KEY is set; free key from auth.abuse.ch)
+ */
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+const USER_AGENT = 'CyberGuardAI/0.1 (threat dashboard)';
+
+const COUNTRY = new Map(countries
+  .filter((c) => c.cca2 && Array.isArray(c.latlng))
+  .map((c) => [c.cca2, { code: c.cca2, ccn3: c.ccn3 || null, name: c.name.common, lat: c.latlng[0], lng: c.latlng[1] }]));
+// Non-ISO codes seen in the feeds. Ambiguous ones (e.g. "PO") are left unmapped.
+const COUNTRY_ALIASES = { UK: 'GB', KO: 'KR', EL: 'GR' };
+
+export function lookupCountry(code) {
+  if (!code || typeof code !== 'string') return null;
+  const upper = code.trim().toUpperCase();
+  return COUNTRY.get(COUNTRY_ALIASES[upper] || upper) || null;
+}
+
+/** Parses the timestamp formats used by the feeds ("2026-12-19 10:00:00 UTC", ISO, "2026-12-19"). */
+export function parseTime(value) {
+  if (!value || typeof value !== 'string') return null;
+  const iso = value.trim().replace(/ UTC$/, 'Z').replace(/^(\d{4}-\d{2}-\d{2}) (\d)/, '$1T$2');
+  const t = Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(iso) || iso.length <= 10 ? iso : `${iso}Z`);
+  return Number.isNaN(t) ? null : t;
+}
+
+const PLACEHOLDERS = new Set(['none', 'false', 'null', 'n/a', 'not found', 'unknown', '']);
+const clean = (v) => (typeof v === 'string' && !PLACEHOLDERS.has(v.trim().toLowerCase()) ? v.trim() : null);
+const iso = (t) => (t == null ? null : new Date(t).toISOString());
+
+/** CISA's requiredAction is mostly compliance boilerplate; keep the actionable lead. */
+export function shortAction(text) {
+  const lead = clean(text)?.split(/,\s*ensuring|\.\s|;\s/)[0]?.trim();
+  if (!lead) return null;
+  return lead.endsWith('.') ? lead : `${lead}.`;
+}
+
+export const SOURCE_INFO = {
+  ransomware: { name: 'ransomware.live — leak-site victims', home: 'https://www.ransomware.live' },
+  attacks: { name: 'ransomware.live — press-reported attacks', home: 'https://www.ransomware.live' },
+  ransomwareTotals: { name: 'ransomware.live — totals', home: 'https://www.ransomware.live' },
+  kev: { name: 'CISA Known Exploited Vulnerabilities', home: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog' },
+  breaches: { name: 'XposedOrNot — disclosed breaches', home: 'https://xposedornot.com' },
+  feodo: { name: 'abuse.ch Feodo Tracker — botnet C2', home: 'https://feodotracker.abuse.ch' },
+  threatfox: { name: 'abuse.ch ThreatFox — IOCs', home: 'https://threatfox.abuse.ch' },
+  malwarebazaar: { name: 'abuse.ch MalwareBazaar — samples', home: 'https://bazaar.abuse.ch' },
+  urlhaus: { name: 'abuse.ch URLhaus — malware URLs', home: 'https://urlhaus.abuse.ch' }
+};
+
+function monthPaths(now) {
+  const d = new Date(now);
+  const cur = [d.getUTCFullYear(), d.getUTCMonth() + 1];
+  const prev = cur[1] === 1 ? [cur[0] - 1, 12] : [cur[0], cur[1] - 1];
+  return [prev, cur].map(([y, m]) => `${y}/${String(m).padStart(2, '0')}`);
+}
+
+export function createGlobalThreats({ fetchFn = fetch, now = () => Date.now(), abuseKey = process.env.ABUSECH_AUTH_KEY } = {}) {
+  const get = (url, init = {}) => fetchJson(fetchFn, url, { ...init, headers: { 'User-Agent': USER_AGENT, ...init.headers } });
+  const abuseHeaders = abuseKey ? { 'Auth-Key': abuseKey } : null;
+  const opts = (ttlMs) => ({ ttlMs, now });
+
+  const sources = {
+    ransomware: new CachedSource(async () => {
+      const months = await Promise.all(monthPaths(now()).map((p) => get(`https://api.ransomware.live/v2/victims/${p}`)));
+      return months.flat().filter((v) => v && typeof v === 'object');
+    }, opts(2 * 60 * 1000)),
+    attacks: new CachedSource(() => get('https://api.ransomware.live/v2/recentcyberattacks'), opts(10 * 60 * 1000)),
+    ransomwareTotals: new CachedSource(() => get('https://api.ransomware.live/v2/info'), opts(30 * 60 * 1000)),
+    kev: new CachedSource(
+      () => get('https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json', { timeoutMs: 40_000 }),
+      opts(6 * HOUR)),
+    breaches: new CachedSource(async () => (await get('https://api.xposedornot.com/v1/breaches')).exposedBreaches || [], opts(HOUR)),
+    feodo: new CachedSource(() => get('https://feodotracker.abuse.ch/downloads/ipblocklist.json'), opts(5 * 60 * 1000))
+  };
+  if (abuseHeaders) {
+    sources.threatfox = new CachedSource(async () => {
+      const r = await get('https://threatfox-api.abuse.ch/api/v1/', {
+        method: 'POST', headers: { ...abuseHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ query: 'get_iocs', days: 1 })
+      });
+      if (r.query_status !== 'ok') throw new Error(`ThreatFox: ${r.query_status}`);
+      return r.data || [];
+    }, opts(5 * 60 * 1000));
+    sources.malwarebazaar = new CachedSource(async () => {
+      const r = await get('https://mb-api.abuse.ch/api/v1/', {
+        method: 'POST', headers: abuseHeaders, body: new URLSearchParams({ query: 'get_recent', selector: 'time' })
+      });
+      if (r.query_status !== 'ok') throw new Error(`MalwareBazaar: ${r.query_status}`);
+      return r.data || [];
+    }, opts(5 * 60 * 1000));
+    sources.urlhaus = new CachedSource(async () => {
+      const r = await get('https://urlhaus-api.abuse.ch/v1/urls/recent/limit/1000/', { headers: abuseHeaders });
+      if (r.query_status !== 'ok') throw new Error(`URLhaus: ${r.query_status}`);
+      return r.urls || [];
+    }, opts(5 * 60 * 1000));
+  }
+
+  async function snapshot() {
+    const ids = Object.keys(sources);
+    const values = await Promise.all(ids.map((id) => sources[id].get()));
+    const data = Object.fromEntries(ids.map((id, i) => [id, values[i]]));
+    return buildSnapshot(data, now(), {
+      sources: ids.map((id) => ({ id, ...SOURCE_INFO[id], ...sources[id].status() })),
+      abuseKeyConfigured: Boolean(abuseHeaders)
+    });
+  }
+
+  /** Loads every feed now; never throws. */
+  function warm() {
+    snapshot().catch((err) => console.error('[global] warm-up failed:', err.message));
+  }
+
+  return { snapshot, warm };
+}
+
+/** Pure: turns raw feed data into the page model. Exported for tests. */
+export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = false } = {}) {
+  const within = (t, ms) => t != null && t <= nowMs + HOUR && nowMs - t <= ms;
+  const byCountry = new Map();
+  const countryEntry = (c) => {
+    if (!byCountry.has(c.code)) {
+      byCountry.set(c.code, { ...c, victims24h: 0, victims7d: 0, victims30d: 0, attacks30d: 0, c2Online: 0, groups: new Set(), sectors: new Map() });
+    }
+    return byCountry.get(c.code);
+  };
+  const events = [];
+
+  // --- Ransomware leak-site victims -------------------------------------------------
+  const victims = (Array.isArray(data.ransomware) ? data.ransomware : [])
+    .map((v) => ({
+      victim: clean(v.victim) || clean(v.post_title) || 'Undisclosed organisation',
+      group: clean(v.group) || clean(v.group_name) || 'unknown',
+      sector: clean(v.activity),
+      domain: clean(v.domain),
+      url: clean(v.url),
+      time: parseTime(v.discovered) ?? parseTime(v.attackdate),
+      country: lookupCountry(v.country)
+    }))
+    .filter((v) => within(v.time, 30 * DAY));
+
+  const groups = new Map();
+  const sectors = new Map();
+  for (const v of victims) {
+    const g = groups.get(v.group) || { name: v.group, victims30d: 0, victims7d: 0, countries: new Set(), lastSeen: 0 };
+    g.victims30d += 1;
+    if (within(v.time, 7 * DAY)) g.victims7d += 1;
+    if (v.country) g.countries.add(v.country.code);
+    g.lastSeen = Math.max(g.lastSeen, v.time);
+    groups.set(v.group, g);
+    if (v.sector) sectors.set(v.sector, (sectors.get(v.sector) || 0) + 1);
+
+    if (v.country) {
+      const c = countryEntry(v.country);
+      c.victims30d += 1;
+      if (within(v.time, 7 * DAY)) c.victims7d += 1;
+      if (within(v.time, DAY)) c.victims24h += 1;
+      c.groups.add(v.group);
+      if (v.sector) c.sectors.set(v.sector, (c.sectors.get(v.sector) || 0) + 1);
+    }
+    if (within(v.time, 3 * DAY)) {
+      events.push({
+        id: `rw:${v.group}:${v.victim}`, type: 'ransomware', time: iso(v.time),
+        title: v.victim, detail: `Claimed by ${v.group}${v.sector ? ` · ${v.sector}` : ''}`,
+        country: v.country?.code || null, url: v.url, group: v.group, sector: v.sector || null
+      });
+    }
+  }
+
+  // Arcs: consecutive victims of the same group in different countries (last 7 days).
+  const arcs = [];
+  const seenArc = new Set();
+  const recentByGroup = new Map();
+  for (const v of victims) {
+    if (!v.country || !within(v.time, 7 * DAY)) continue;
+    if (!recentByGroup.has(v.group)) recentByGroup.set(v.group, []);
+    recentByGroup.get(v.group).push(v);
+  }
+  for (const [group, list] of recentByGroup) {
+    list.sort((a, b) => a.time - b.time);
+    for (let i = 1; i < list.length; i++) {
+      const a = list[i - 1].country;
+      const b = list[i].country;
+      const key = `${group}|${a.code}|${b.code}`;
+      if (a.code === b.code || seenArc.has(key)) continue;
+      seenArc.add(key);
+      arcs.push({ group, from: a.code, to: b.code, startLat: a.lat, startLng: a.lng, endLat: b.lat, endLng: b.lng, time: iso(list[i].time) });
+    }
+  }
+  arcs.sort((a, b) => Date.parse(b.time) - Date.parse(a.time));
+
+  // --- Press-reported cyberattacks --------------------------------------------------
+  const attacks = (Array.isArray(data.attacks) ? data.attacks : [])
+    .map((a) => ({
+      victim: clean(a.victim) || clean(a.domain) || 'Undisclosed organisation',
+      headline: clean(a.title),
+      url: clean(a.url) || clean(a.link),
+      claimedBy: clean(a.claim_gang),
+      time: parseTime(a.added) ?? parseTime(a.date),
+      country: lookupCountry(a.country)
+    }))
+    .filter((a) => within(a.time, 30 * DAY));
+  for (const a of attacks) {
+    if (a.country) countryEntry(a.country).attacks30d += 1;
+    events.push({
+      id: `attack:${a.victim}:${a.time}`, type: 'attack', time: iso(a.time), title: a.victim,
+      detail: a.headline || 'Cyberattack reported in the press', country: a.country?.code || null, url: a.url,
+      claimedBy: a.claimedBy
+    });
+  }
+
+  // --- CISA KEV -----------------------------------------------------------------------
+  const kevList = Array.isArray(data.kev?.vulnerabilities) ? data.kev.vulnerabilities : [];
+  const kevRecent = kevList
+    .map((k) => ({
+      cve: k.cveID, vendor: k.vendorProject, product: k.product, name: k.vulnerabilityName,
+      description: k.shortDescription, action: shortAction(k.requiredAction), dueDate: k.dueDate,
+      ransomware: k.knownRansomwareCampaignUse === 'Known', time: parseTime(k.dateAdded),
+      url: k.cveID ? `https://nvd.nist.gov/vuln/detail/${k.cveID}` : null
+    }))
+    .filter((k) => k.time != null)
+    .sort((a, b) => b.time - a.time);
+  for (const k of kevRecent.filter((x) => within(x.time, 14 * DAY))) {
+    events.push({
+      id: `kev:${k.cve}`, type: 'exploit', time: iso(k.time), title: `${k.cve} — ${k.vendor} ${k.product}`,
+      detail: k.name, country: null, url: k.url, action: k.action
+    });
+  }
+
+  // --- Disclosed breaches -------------------------------------------------------------
+  const breachList = (Array.isArray(data.breaches) ? data.breaches : [])
+    .map((b) => ({
+      name: b.breachID, domain: clean(b.domain), industry: clean(b.industry), records: Number(b.exposedRecords) || 0,
+      exposedData: Array.isArray(b.exposedData) ? b.exposedData : [], breachedAt: iso(parseTime(b.breachedDate)),
+      time: parseTime(b.addedDate), passwordRisk: clean(b.passwordRisk)
+    }))
+    .filter((b) => b.time != null)
+    .sort((a, b) => b.time - a.time);
+  const breaches30d = breachList.filter((b) => within(b.time, 30 * DAY));
+  for (const b of breaches30d) {
+    events.push({
+      id: `breach:${b.name}`, type: 'breach', time: iso(b.time), title: `${b.name} breach disclosed`,
+      detail: `${b.records.toLocaleString('en-US')} records · ${b.exposedData.slice(0, 4).join(', ')}`, country: null,
+      url: `https://xposedornot.com/xposed#${encodeURIComponent(b.name)}`
+    });
+  }
+
+  // --- Botnet C2 (Feodo) --------------------------------------------------------------
+  const c2 = Array.isArray(data.feodo) ? data.feodo : [];
+  const c2Online = c2.filter((s) => s.status === 'online');
+  for (const s of c2Online) {
+    const country = lookupCountry(s.country);
+    if (country) countryEntry(country).c2Online += 1;
+    events.push({
+      id: `c2:${s.ip_address}:${s.port}`, type: 'botnet', time: iso(parseTime(s.last_online) ?? nowMs),
+      title: `${s.malware} command server online`, detail: `${s.ip_address}:${s.port} · ${s.as_name || 'unknown network'}`,
+      country: country?.code || null, url: `https://feodotracker.abuse.ch/browse/host/${s.ip_address}/`
+    });
+  }
+
+  // --- abuse.ch malware feeds (optional) ----------------------------------------------
+  const iocs = (Array.isArray(data.threatfox) ? data.threatfox : []).filter((i) => within(parseTime(i.first_seen), DAY));
+  const families = new Map();
+  for (const i of iocs) {
+    const name = clean(i.malware_printable) || clean(i.malware) || 'Unknown';
+    const f = families.get(name) || { name, iocs: 0, threatType: clean(i.threat_type_desc) || clean(i.threat_type) };
+    f.iocs += 1;
+    families.set(name, f);
+  }
+  const samples = (Array.isArray(data.malwarebazaar) ? data.malwarebazaar : [])
+    .map((s) => ({
+      sha256: s.sha256_hash, family: clean(s.signature), fileType: clean(s.file_type), fileName: clean(s.file_name),
+      tags: Array.isArray(s.tags) ? s.tags.slice(0, 4) : [], time: parseTime(s.first_seen),
+      country: lookupCountry(s.origin_country)?.code || null,
+      url: s.sha256_hash ? `https://bazaar.abuse.ch/sample/${s.sha256_hash}/` : null
+    }))
+    .filter((s) => within(s.time, DAY))
+    .sort((a, b) => b.time - a.time);
+  for (const s of samples.slice(0, 25)) {
+    events.push({
+      id: `sample:${s.sha256}`, type: 'malware', time: iso(s.time),
+      title: `New ${s.family || 'malware'} sample`, detail: `${s.fileType || 'file'}${s.tags.length ? ` · ${s.tags.join(', ')}` : ''}`,
+      country: s.country, url: s.url
+    });
+  }
+  const malwareUrls = (Array.isArray(data.urlhaus) ? data.urlhaus : []).filter((u) => within(parseTime(u.date_added), DAY));
+
+  // --- Assemble -----------------------------------------------------------------------
+  // Ransomware claims vastly outnumber everything else, so each event type gets
+  // its own share of the stream (newest first within a type) before merging.
+  const EVENT_SHARE = { ransomware: 36, attack: 14, exploit: 10, breach: 8, botnet: 6, malware: 16 };
+  const byTime = (a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0);
+  const balanced = Object.entries(EVENT_SHARE).flatMap(([type, n]) => events.filter((e) => e.type === type).sort(byTime).slice(0, n));
+  balanced.sort(byTime);
+  const countriesOut = [...byCountry.values()]
+    .map((c) => ({
+      code: c.code, ccn3: c.ccn3, name: c.name, lat: c.lat, lng: c.lng,
+      victims24h: c.victims24h, victims7d: c.victims7d, victims30d: c.victims30d,
+      attacks30d: c.attacks30d, c2Online: c.c2Online,
+      groups: [...c.groups].slice(0, 8),
+      topSectors: [...c.sectors.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, count]) => ({ name, count }))
+    }))
+    .sort((a, b) => b.victims30d - a.victims30d || b.attacks30d - a.attacks30d);
+
+  const totals = data.ransomwareTotals || {};
+  return {
+    generatedAt: iso(nowMs),
+    sources,
+    abuseKeyConfigured,
+    totals: {
+      ransomwareVictims24h: victims.filter((v) => within(v.time, DAY)).length,
+      ransomwareVictims7d: victims.filter((v) => within(v.time, 7 * DAY)).length,
+      ransomwareVictims30d: victims.length,
+      activeGroups30d: groups.size,
+      countriesHit30d: new Set(victims.filter((v) => v.country).map((v) => v.country.code)).size,
+      victimsUnknownCountry30d: victims.filter((v) => !v.country).length,
+      allTimeVictims: Number(totals.victims) || null,
+      trackedGroups: Number(totals.groups) || null,
+      pressAttacks30d: attacks.length,
+      kevTotal: kevList.length || null,
+      kevAdded30d: kevRecent.filter((k) => within(k.time, 30 * DAY)).length,
+      kevRansomware: kevRecent.filter((k) => k.ransomware).length,
+      breachesTotal: breachList.length || null,
+      breachesAdded30d: breaches30d.length,
+      recordsExposed30d: breaches30d.reduce((s, b) => s + b.records, 0),
+      recordsExposedTotal: breachList.reduce((s, b) => s + b.records, 0) || null,
+      c2Online: c2Online.length,
+      c2Tracked: c2.length,
+      iocs24h: abuseKeyConfigured ? iocs.length : null,
+      malwareFamilies24h: abuseKeyConfigured ? families.size : null,
+      newSamples24h: abuseKeyConfigured ? samples.length : null,
+      malwareUrls24h: abuseKeyConfigured ? malwareUrls.length : null,
+      malwareUrlsOnline: abuseKeyConfigured ? malwareUrls.filter((u) => u.url_status === 'online').length : null
+    },
+    countries: countriesOut,
+    arcs: arcs.slice(0, 90),
+    events: balanced,
+    // Newest leak-site victims (30 days) so the page can drill into one group, sector or country.
+    victims: [...victims]
+      .sort((x, y) => (y.time ?? 0) - (x.time ?? 0))
+      .slice(0, 500)
+      .map((v) => ({
+        id: `rw:${v.group}:${v.victim}`, type: 'ransomware', time: iso(v.time), title: v.victim,
+        detail: `Claimed by ${v.group}${v.sector ? ` · ${v.sector}` : ''}`,
+        country: v.country?.code || null, url: v.url, group: v.group, sector: v.sector || null
+      })),
+    ransomware: {
+      topGroups: [...groups.values()]
+        .sort((a, b) => b.victims30d - a.victims30d)
+        .slice(0, 10)
+        .map((g) => ({ name: g.name, victims30d: g.victims30d, victims7d: g.victims7d, countries: g.countries.size, lastSeen: iso(g.lastSeen) })),
+      topSectors: [...sectors.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, count]) => ({ name, count }))
+    },
+    exploits: kevRecent.slice(0, 10).map((k) => ({ ...k, time: iso(k.time) })),
+    breaches: breachList.slice(0, 8).map((b) => ({ ...b, time: iso(b.time) })),
+    malware: {
+      families: [...families.values()].sort((a, b) => b.iocs - a.iocs).slice(0, 10),
+      samples: samples.slice(0, 10).map((s) => ({ ...s, time: iso(s.time) }))
+    }
+  };
+}

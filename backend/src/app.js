@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import cors from 'cors';
+import compression from 'compression';
 import { createStore } from './store.js';
 import { createMailer } from './lib/mailer.js';
 import { hashPassword } from './lib/passwords.js';
@@ -10,6 +11,9 @@ import { createAccountsRouter } from './routes/accounts.js';
 import { createThreatIntelRouter } from './routes/threatIntel.js';
 import { createFraudRouter } from './routes/fraud.js';
 import { createForensicsRouter } from './routes/forensics.js';
+import { createGlobalRouter } from './routes/global.js';
+import { createGlobalThreats } from './lib/globalThreats.js';
+import { createOsintDirectory } from './lib/osint.js';
 
 export const DEMO_EMAIL = 'user@example.com';
 
@@ -26,11 +30,14 @@ export function createApp({
   mailer = createMailer({}),
   exposeDevTokens = false,
   fraudScore,
-  staticDir = null
+  staticDir = null,
+  globalThreats = createGlobalThreats(),
+  osint = createOsintDirectory()
 } = {}) {
   const app = express();
 
   app.disable('x-powered-by');
+  app.use(compression());
   app.use(cors());
   app.use(express.json({ limit: '32kb' }));
 
@@ -43,6 +50,7 @@ export function createApp({
   app.use('/api/accounts', createAccountsRouter({ store, mailer, exposeDevTokens }));
   app.use('/api/fraud', createFraudRouter(fraudScore ? { score: fraudScore } : {}));
   app.use('/api/forensics', createForensicsRouter());
+  app.use('/api', createGlobalRouter({ globalThreats, osint }));
 
   // Unknown API routes get JSON 404 (before the SPA fallback below).
   app.use('/api', (req, res) => {

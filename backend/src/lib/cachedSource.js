@@ -1,0 +1,76 @@
+/**
+ * Caches the result of an async loader for `ttlMs`.
+ *
+ * - Concurrent callers share one in-flight load.
+ * - Once there is data, an expired entry is returned immediately and refreshed
+ *   in the background (stale-while-revalidate), so no visitor waits on a feed.
+ * - If a refresh fails, the last good data keeps being served (marked stale)
+ *   and the error is recorded, so one flaky feed never blanks the page.
+ */
+export class CachedSource {
+  constructor(loader, { ttlMs, now = () => Date.now() }) {
+    this.loader = loader;
+    this.ttlMs = ttlMs;
+    this.now = now;
+    this.data = undefined;
+    this.fetchedAt = null; // last successful load
+    this.attemptedAt = null; // last attempt, successful or not
+    this.error = null;
+    this.inflight = null;
+  }
+
+  isFresh() {
+    return this.attemptedAt !== null && this.now() - this.attemptedAt < this.ttlMs;
+  }
+
+  async get() {
+    if (this.isFresh()) return this.data;
+    const refresh = this.refresh();
+    return this.data !== undefined ? this.data : refresh;
+  }
+
+  /** Starts (or joins) a load and resolves with the resulting data. */
+  refresh() {
+    if (!this.inflight) {
+      this.inflight = (async () => {
+        try {
+          this.data = await this.loader();
+          this.fetchedAt = this.now();
+          this.error = null;
+        } catch (err) {
+          this.error = err.message || String(err);
+        } finally {
+          this.attemptedAt = this.now();
+          this.inflight = null;
+        }
+        return this.data;
+      })();
+    }
+    return this.inflight;
+  }
+
+  status() {
+    return {
+      ok: this.error === null && this.fetchedAt !== null,
+      updatedAt: this.fetchedAt ? new Date(this.fetchedAt).toISOString() : null,
+      stale: this.error !== null && this.fetchedAt !== null,
+      error: this.error
+    };
+  }
+}
+
+/** fetch() with a timeout that returns parsed JSON or throws a readable error. */
+export async function fetchJson(fetchFn, url, { timeoutMs = 25_000, ...init } = {}) {
+  let res;
+  try {
+    res = await fetchFn(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (err) {
+    throw new Error(err.name === 'TimeoutError' ? `timed out after ${timeoutMs / 1000}s` : `unreachable (${err.cause?.code || err.message})`);
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  try {
+    return await res.json();
+  } catch {
+    throw new Error('response was not valid JSON');
+  }
+}
