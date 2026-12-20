@@ -238,3 +238,20 @@ test('lists recent victims newest first with group, sector and country for drill
   const v = s.victims.find((x) => x.group === 'qilin');
   assert.ok(v && v.type === 'ransomware' && 'sector' in v && 'country' in v);
 });
+
+test('uses the ransomware.live keyed API with X-API-KEY when a key is set', async () => {
+  const fetchFn = fakeFetch({
+    'https://api-pro.ransomware.live/victims/': (url) => (url.includes('month=12') ? { victims: FEEDS.ransomware } : { victims: [] }),
+    'https://api-pro.ransomware.live/press/recent': FEEDS.attacks,
+    'https://api-pro.ransomware.live/stats': { stats: FEEDS.ransomwareTotals, last_update: '2026-12-20T00:00:00Z' }
+  });
+  const g = createGlobalThreats({ fetchFn, now: () => NOW, abuseKey: '', ransomwareKey: 'rl-key' });
+  const s = await g.snapshot();
+  const rlCalls = fetchFn.calls.filter((c) => c.url.includes('ransomware.live'));
+  assert.ok(rlCalls.length >= 4 && rlCalls.every((c) => c.url.startsWith('https://api-pro.') && c.init.headers['X-API-KEY'] === 'rl-key'));
+  assert.ok(fetchFn.calls.some((c) => c.url.endsWith('year=2026&month=11')), 'loads the previous month too');
+  assert.equal(s.ransomwareKeyConfigured, true);
+  assert.equal(s.totals.ransomwareVictims30d, 5);
+  assert.equal(s.totals.allTimeVictims, Number(FEEDS.ransomwareTotals.victims) || null);
+  for (const id of ['ransomware', 'attacks', 'ransomwareTotals']) assert.ok(s.sources.find((x) => x.id === id).ok, id);
+});
