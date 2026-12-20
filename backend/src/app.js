@@ -65,8 +65,18 @@ export function createApp({
   const indexHtml = staticDir ? path.join(staticDir, 'index.html') : null;
   if (indexHtml && fs.existsSync(indexHtml)) {
     // Production: serve the built frontend and let the SPA handle client routes.
-    app.use(express.static(staticDir));
-    app.get(/^(?!\/api\/).*/, (req, res) => res.sendFile(indexHtml));
+    // Hashed bundles never change, so browsers may keep them for a year. The page itself
+    // must always be re-checked, or an old tab keeps asking for bundles a deploy removed.
+    app.use('/assets', express.static(path.join(staticDir, 'assets'), { immutable: true, maxAge: '365d', fallthrough: true }));
+    app.use('/assets', (req, res) => res.status(404).type('text/plain').send('Not found'));
+    app.use(express.static(staticDir, {
+      index: false,
+      setHeaders: (res, file) => { if (file.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache'); }
+    }));
+    app.get(/^(?!\/api\/).*/, (req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(indexHtml);
+    });
   } else {
     app.get('/', (req, res) => {
       res.json({ service: 'CyberGuard AI backend', status: 'online', mailConfigured: mailer.configured });

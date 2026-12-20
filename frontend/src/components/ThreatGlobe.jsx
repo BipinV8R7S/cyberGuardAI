@@ -37,7 +37,7 @@ const HOME_VIEW = { lat: 25, lng: -30, altitude: 1.9 };
 
 export default function ThreatGlobe({
   countries, arcs, pulses, selected, onSelect,
-  highlight = null, layers = { arcs: true, spikes: true, labels: true }, spin = true, speed = 0.3, controlRef
+  highlight = null, layers = { arcs: true, spikes: true, labels: true }, spin = true, speed = 0.3, controlRef, onContextLost
 }) {
   const mountRef = useRef(null);
   const globeRef = useRef(null);
@@ -46,7 +46,13 @@ export default function ThreatGlobe({
 
   const spinRef = useRef({ spin, speed, selected });
   spinRef.current = { spin, speed, selected };
-  const byCcn3 = useMemo(() => new Map(countries.filter((c) => c.ccn3).map((c) => [c.ccn3, c])), [countries]);
+  const onLostRef = useRef(onContextLost);
+  onLostRef.current = onContextLost;
+  // Rebuilding the country mesh is the most expensive step, so only do it when the numbers change,
+  // not on every 30-second refresh that returns the same data.
+  const meshSig = countries.map((c) => `${c.ccn3}:${c.victims30d}:${c.victims7d}:${c.c2Online}`).join('|');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const byCcn3 = useMemo(() => new Map(countries.filter((c) => c.ccn3).map((c) => [c.ccn3, c])), [meshSig]);
   const maxVictims = useMemo(() => countries.reduce((m, c) => Math.max(m, c.victims30d), 0), [countries]);
 
   // Create the globe once.
@@ -94,7 +100,7 @@ export default function ThreatGlobe({
 
     const controls = globe.controls();
     controls.autoRotate = true;
-    controls.autoRotateSpeed = 0.3;
+    controls.autoRotateSpeed = -0.3; // negative: the surface moves left to right
     controls.enableDamping = true;
     controls.minDistance = 130;
     controls.maxDistance = 700;
@@ -112,6 +118,16 @@ export default function ThreatGlobe({
     controls.addEventListener('start', pause);
     globe.pointOfView(HOME_VIEW);
 
+    // Cap the render resolution: a full 3x retina canvas costs a lot of GPU memory for no visible gain.
+    const renderer = globe.renderer();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    const canvas = renderer.domElement;
+    const onLost = (e) => { e.preventDefault(); onLostRef.current?.(); };
+    canvas.addEventListener('webglcontextlost', onLost);
+    // Stop drawing while the tab is hidden.
+    const onVisibility = () => (document.hidden ? globe.pauseAnimation() : globe.resumeAnimation());
+    document.addEventListener('visibilitychange', onVisibility);
+
     const resize = () => globe.width(el.clientWidth).height(el.clientHeight);
     const observer = new ResizeObserver(resize);
     observer.observe(el);
@@ -121,8 +137,12 @@ export default function ThreatGlobe({
     return () => {
       clearTimeout(resume);
       observer.disconnect();
+      canvas.removeEventListener('webglcontextlost', onLost);
+      document.removeEventListener('visibilitychange', onVisibility);
       controls.removeEventListener('start', pause);
       globe._destructor?.();
+      // Free the GL context now rather than waiting for garbage collection.
+      try { renderer.dispose(); renderer.forceContextLoss?.(); } catch { /* already gone */ }
       el.replaceChildren();
       globeRef.current = null;
     };
@@ -176,7 +196,7 @@ export default function ThreatGlobe({
   useEffect(() => {
     const controls = globeRef.current?.controls();
     if (!controls) return;
-    controls.autoRotateSpeed = speed;
+    controls.autoRotateSpeed = -speed;
     controls.autoRotate = spin && !selected;
   }, [spin, speed, selected]);
 

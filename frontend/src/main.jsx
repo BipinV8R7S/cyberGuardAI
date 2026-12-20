@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import NavBar from './components/NavBar';
+import PageErrorBoundary from './components/PageErrorBoundary';
 import './styles.css';
 
 // The globe and the OSINT directory are large, so they load only when opened.
@@ -37,9 +38,11 @@ function Root() {
   return (
     <>
       <NavBar pages={PAGES} current={page.path} navigate={navigate} />
-      <Suspense fallback={<p className="loading-text page-loading">Loading module<span className="blink">_</span></p>}>
-        <Page />
-      </Suspense>
+      <PageErrorBoundary resetKey={page.path}>
+        <Suspense fallback={<p className="loading-text page-loading">Loading module<span className="blink">_</span></p>}>
+          <Page />
+        </Suspense>
+      </PageErrorBoundary>
     </>
   );
 }
