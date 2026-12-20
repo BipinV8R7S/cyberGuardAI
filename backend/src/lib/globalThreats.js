@@ -82,6 +82,9 @@ export function createGlobalThreats({
   abuseKey = process.env.ABUSECH_AUTH_KEY,
   ransomwareKey = process.env.RANSOMWARE_LIVE_API_KEY
 } = {}) {
+  // Keys pasted into a secret often carry a stray space or newline.
+  abuseKey = (abuseKey || '').trim();
+  ransomwareKey = (ransomwareKey || '').trim();
   const get = (url, init = {}) => fetchJson(fetchFn, url, { ...init, headers: { 'User-Agent': USER_AGENT, ...init.headers } });
   const abuseHeaders = abuseKey ? { 'Auth-Key': abuseKey } : null;
   const opts = (ttlMs) => ({ ttlMs, now });

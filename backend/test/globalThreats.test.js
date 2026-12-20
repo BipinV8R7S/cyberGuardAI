@@ -255,3 +255,17 @@ test('uses the ransomware.live keyed API with X-API-KEY when a key is set', asyn
   assert.equal(s.totals.allTimeVictims, Number(FEEDS.ransomwareTotals.victims) || null);
   for (const id of ['ransomware', 'attacks', 'ransomwareTotals']) assert.ok(s.sources.find((x) => x.id === id).ok, id);
 });
+
+test('trims pasted keys and reports the API refusal message', async () => {
+  const fn = async (url, init = {}) => {
+    fn.calls.push({ url, init });
+    if (url.includes('api-pro.ransomware.live')) return { ok: false, status: 403, json: async () => ({ message: 'Invalid API key' }) };
+    return { ok: false, status: 404, json: async () => { throw new Error('not json'); } };
+  };
+  fn.calls = [];
+  const g = createGlobalThreats({ fetchFn: fn, now: () => NOW, abuseKey: '', ransomwareKey: '  rl-key\n' });
+  const s = await g.snapshot();
+  assert.ok(fn.calls.filter((c) => c.url.includes('api-pro')).every((c) => c.init.headers['X-API-KEY'] === 'rl-key'));
+  assert.equal(s.sources.find((x) => x.id === 'ransomware').error, 'HTTP 403: Invalid API key');
+  assert.equal(s.sources.find((x) => x.id === 'kev').error, 'HTTP 404');
+});
