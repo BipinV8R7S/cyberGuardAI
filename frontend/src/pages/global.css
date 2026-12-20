@@ -185,6 +185,7 @@ body[data-theme='command'] .page-tab.active { background: #6cc6ff; color: #03122
 .tone-amber { --tone: #ffd24a; }
 .tone-violet { --tone: #b48cff; }
 .tone-cyan { --tone: var(--aqua); }
+.tone-green { --tone: #3dff9a; }
 .tone-dim { --tone: var(--text-dim); }
 
 /* ---------- Bars ---------- */
@@ -484,3 +485,40 @@ button.gtm-stat { font: inherit; color: inherit; text-align: left; border-top: 0
 
 .gtm-gl-lost { position: absolute; inset: auto 20% 50% 20%; z-index: 4; padding: 12px 16px; text-align: center; color: #ffd7dc;
   background: rgba(40, 0, 10, 0.7); border: 1px solid rgba(255, 90, 110, 0.6); backdrop-filter: blur(6px); }
+
+/* ---------- Attack-type arcs and outages ---------- */
+
+.lg-arc.web { background: linear-gradient(90deg, transparent, #ffaa32); }
+.lg-arc.ddos { background: linear-gradient(90deg, transparent, #be78ff); }
+.gtm-subhead .lg-arc { display: inline-block; width: 14px; margin-right: 4px; vertical-align: 2px; }
+.lg-outage { background: #ffd23f; transform: rotate(45deg) scale(0.8); box-shadow: 0 0 6px #ffd23f; }
+.lg-outage.mobile { background: #3dff9a; box-shadow: 0 0 6px #3dff9a; }
+.gtm-pairs.tone-orange .gtm-bar-track i { background: linear-gradient(90deg, #ff8a3a, #ffc04a); box-shadow: 0 0 6px rgba(255, 160, 50, 0.6); }
+.gtm-pairs.tone-violet .gtm-bar-track i { background: linear-gradient(90deg, #8a5cff, #c79cff); box-shadow: 0 0 6px rgba(170, 110, 255, 0.6); }
+.gtm-pairs + .gtm-subhead { margin-top: 10px; }
+.gtm-toolbar button.layer-ransomware.active { background: #ff5a6c; border-color: #ff5a6c; }
+.gtm-toolbar button.layer-web.active { background: #ffaa32; border-color: #ffaa32; }
+.gtm-toolbar button.layer-ddos.active { background: #b98aff; border-color: #b98aff; }
+.gtm-toolbar button.layer-outages.active { background: #3dff9a; border-color: #3dff9a; }
+
+.globe-outage {
+  width: 11px;
+  height: 11px;
+  padding: 0;
+  border: 0;
+  background: var(--c);
+  box-shadow: 0 0 8px var(--c);
+  transform: translate(-50%, -50%) rotate(45deg);
+  opacity: 0.55;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.globe-outage.is-ongoing { opacity: 1; animation: outage-pulse 1.6s ease-in-out infinite; }
+@keyframes outage-pulse {
+  50% { box-shadow: 0 0 0 6px transparent, 0 0 16px var(--c); }
+}
+@media (prefers-reduced-motion: reduce) { .globe-outage.is-ongoing { animation: none; } }
+
+.gtm-outages li.is-link { cursor: pointer; }
+.gtm-outages li.is-link:hover { background: rgba(61, 255, 154, 0.05); }
+.gtm-outages li.is-ongoing { border-left: 2px solid #3dff9a; padding-left: 8px; }

@@ -29,8 +29,36 @@ const EVENT_META = {
   exploit: { label: 'EXPLOITED', tone: 'amber', advice: null }, // uses CISA's required action
   breach: { label: 'BREACH', tone: 'violet', advice: 'If you have an account there, change that password (and anywhere you reused it) and turn on two-factor sign-in.' },
   botnet: { label: 'BOTNET C2', tone: 'red', advice: 'Live malware command server. Network teams should block this address at the firewall.' },
-  malware: { label: 'MALWARE', tone: 'orange', advice: 'New sample seen in the wild. Keep antivirus definitions current and do not open unexpected attachments.' }
+  malware: { label: 'MALWARE', tone: 'orange', advice: 'New sample seen in the wild. Keep antivirus definitions current and do not open unexpected attachments.' },
+  outage: { label: 'OUTAGE', tone: 'green', advice: 'Internet or mobile service disrupted. Expect calls, texts and two-factor codes to be delayed; scammers sometimes pose as the carrier during outages.' }
 };
+
+const LAYERS = [
+  ['ransomware', 'RANSOM', 'Ransomware campaign arcs'],
+  ['web', 'WEB', 'Web (Layer 7) attack arcs'],
+  ['ddos', 'DDOS', 'DDoS (Layer 3) attack arcs'],
+  ['outages', 'OUTAGES', 'Internet and mobile network outages'],
+  ['spikes', 'SPIKES', 'Ransomware hotspot spikes'],
+  ['labels', 'LABELS', 'Country labels']
+];
+
+function PairList({ pairs, tone }) {
+  if (!pairs.length) return <p className="gtm-empty">No attack pairs reported in the last 24 hours.</p>;
+  const max = pairs[0].share || 1;
+  return (
+    <ol className={`gtm-bars gtm-pairs tone-${tone}`}>
+      {pairs.slice(0, 6).map((p) => (
+        <li key={`${p.from}-${p.to}`}>
+          <div className="gtm-bar-row">
+            <span className="gtm-bar-name">{p.fromName} → {p.toName}</span>
+            <span className="gtm-bar-value">{p.share}%</span>
+          </div>
+          <div className="gtm-bar-track"><i style={{ width: `${(100 * p.share) / max}%` }} /></div>
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 function StatTile({ label, value, tone = 'cyan', hint, onClick, active }) {
   const body = (
@@ -80,7 +108,8 @@ export default function GlobalThreatMap() {
   const [now, setNow] = useState(Date.now());
   const [filter, setFilter] = useState('all');
   const [focus, setFocus] = useState(null); // { kind: 'group' | 'sector', value }
-  const [layers, setLayers] = useState({ arcs: true, spikes: true, labels: true });
+  const [layers, setLayers] = useState({ ransomware: true, web: true, ddos: true, outages: true, spikes: true, labels: true });
+  const [outageView, setOutageView] = useState('mobile'); // 'mobile' | 'all'
   const [spin, setSpin] = useState(true);
   const [speed, setSpeed] = useState(0.3);
   const [globeKey, setGlobeKey] = useState(0); // bumped to rebuild the globe if the GPU resets it
@@ -156,7 +185,10 @@ export default function GlobalThreatMap() {
     return new Set(codes);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus, snap, pool]);
+  // A group focus shows only that group's ransomware arcs; the Radar attack arcs have no group.
   const shownArcs = useMemo(() => (snap?.arcs || []).filter((a) => focus?.kind !== 'group' || a.group === focus.value), [snap, focus]);
+  const outages = snap?.outages || [];
+  const listedOutages = outageView === 'mobile' ? outages.filter((o) => o.mobile) : outages;
 
   const showType = (type) => {
     setFilter((f) => (f === type ? 'all' : type));
@@ -183,7 +215,7 @@ export default function GlobalThreatMap() {
         <div>
           <p className="eyebrow"><span className="eyebrow-code">CG/AI</span> Worldwide threat surveillance</p>
           <h1 className="gtm-title">GLOBAL THREAT MAP</h1>
-          <p className="subtitle">Live ransomware claims, exploited vulnerabilities, breaches and botnet activity from public threat-intelligence feeds.</p>
+          <p className="subtitle">Live ransomware campaigns, web and DDoS attack corridors, mobile network outages, exploited vulnerabilities, breaches and botnets from public threat-intelligence feeds.</p>
         </div>
         <div className="gtm-header-status">
           <div className={`link-status ${error ? 'down' : snap ? 'up' : 'syncing'}`}>
@@ -209,6 +241,12 @@ export default function GlobalThreatMap() {
           hotspots are missing. Check the key at ransomware.live/my and update the RANSOMWARE_LIVE_API_KEY secret.
         </div>
       )}
+      {snap && !snap.radarConfigured && (
+        <div className="alert-banner" role="status">
+          Web-attack and DDoS arcs and mobile network outages come from Cloudflare Radar, which needs a free API token on the server
+          (CLOUDFLARE_API_TOKEN). Until it is set, only ransomware arcs are shown.
+        </div>
+      )}
       {error && <div className="alert-banner" role="alert">Could not refresh live data ({error}). Showing the last data received; retrying every 30 seconds.</div>}
 
       <main className="gtm-grid">
@@ -226,6 +264,8 @@ export default function GlobalThreatMap() {
                 <StatTile tone="amber" label="New exploited CVEs · 30d" onClick={() => showType('exploit')} active={filter === 'exploit'} value={fmt(t.kevAdded30d)} hint={`${fmt(t.kevTotal)} in CISA's catalogue, ${fmt(t.kevRansomware)} used by ransomware`} />
                 <StatTile tone="violet" label="Records exposed · 30d" onClick={() => showType('breach')} active={filter === 'breach'} value={fmt(t.recordsExposed30d, true)} hint={`${fmt(t.breachesAdded30d)} breaches disclosed in the last 30 days`} />
                 <StatTile tone="red" label="Botnet C2 online" onClick={() => showType('botnet')} active={filter === 'botnet'} value={fmt(t.c2Online)} hint={`${fmt(t.c2Tracked)} servers on abuse.ch's Feodo blocklist`} />
+                <StatTile tone="green" label="Mobile network outages · 30d" onClick={() => showType('outage')} active={filter === 'outage'} value={snap.radarConfigured ? fmt(t.mobileOutages) : 'KEY'} hint={snap.radarConfigured ? `${fmt(t.mobileOutagesOngoing)} ongoing · ${fmt(t.outagesOngoing)} Internet disruptions ongoing worldwide` : 'Needs a Cloudflare Radar token'} />
+                <StatTile tone="violet" label="Attack corridors · 24h" value={snap.radarConfigured ? fmt(t.attackPairs24h) : 'KEY'} hint="Top web and DDoS attack origin → target country pairs (Cloudflare Radar)" />
                 <StatTile tone="orange" label="Malware IOCs · 24h" onClick={() => showType('malware')} active={filter === 'malware'} value={snap.abuseKeyConfigured ? fmt(t.iocs24h) : 'KEY'} hint={snap.abuseKeyConfigured ? `${fmt(t.malwareFamilies24h)} malware families` : 'Needs an abuse.ch key'} />
               </div>
             )}
@@ -239,6 +279,16 @@ export default function GlobalThreatMap() {
             ) : <p className="loading-text">Loading<span className="blink">_</span></p>}
           </HudPanel>
 
+          {snap?.radarConfigured && (
+            <HudPanel code="A4" title="Attack Corridors" accent="orange" aside={<span className="hud-meta">24 HOURS</span>}>
+              <h4 className="gtm-subhead"><i className="lg-arc web" /> Web attacks (Layer 7) · share of mitigated traffic</h4>
+              <PairList pairs={snap.attackPairs.web} tone="orange" />
+              <h4 className="gtm-subhead"><i className="lg-arc ddos" /> DDoS (Layer 3) · share of attack traffic</h4>
+              <PairList pairs={snap.attackPairs.ddos} tone="violet" />
+              <p className="gtm-footnote">Origin is where attack traffic came from, which is often hijacked machines, not the attacker's home.</p>
+            </HudPanel>
+          )}
+
           <HudPanel code="A3" title="Targeted Sectors" aside={<span className="hud-meta">30 DAYS</span>}>
             {snap ? <BarList items={snap.ransomware.topSectors} valueKey="count"
               onPick={(x) => pickFocus('sector', x)} activeName={focus?.kind === 'sector' ? focus.value : null} /> : <p className="loading-text">Loading<span className="blink">_</span></p>}
@@ -249,7 +299,7 @@ export default function GlobalThreatMap() {
           <div className="gtm-globe-frame">
             <span className="gtm-corner tl" /><span className="gtm-corner tr" /><span className="gtm-corner bl" /><span className="gtm-corner br" />
             {snap ? (
-              <ThreatGlobe countries={snap.countries} arcs={shownArcs} pulses={allPulses} selected={selected} onSelect={setSelected}
+              <ThreatGlobe countries={snap.countries} arcs={shownArcs} outages={outages} onOutage={(o) => o.country && setSelected(o.country)} pulses={allPulses} selected={selected} onSelect={setSelected}
                 highlight={highlight} layers={layers} spin={spin} speed={speed} controlRef={globeCtl}
                 key={globeKey} onContextLost={() => {
                   setGlResets((n) => n + 1);
@@ -261,7 +311,13 @@ export default function GlobalThreatMap() {
             <div className="gtm-legend">
               <span><i className="lg-mesh" /> No claims</span>
               <span><i className="lg-hot" /> Ransomware victims (30d)</span>
-              <span><i className="lg-arc" /> Same group, consecutive victims</span>
+              <span><i className="lg-arc" /> Ransomware campaign</span>
+              {snap?.radarConfigured && <>
+                <span><i className="lg-arc web" /> Web attack (L7)</span>
+                <span><i className="lg-arc ddos" /> DDoS (L3)</span>
+                <span><i className="lg-outage mobile" /> Mobile outage</span>
+                <span><i className="lg-outage" /> Internet outage</span>
+              </>}
               <span><i className="lg-ring" /> New event</span>
             </div>
             {glResets >= 3 && (
@@ -280,8 +336,8 @@ export default function GlobalThreatMap() {
               <button type="button" onClick={() => globeCtl.current?.zoom(1.33)} title="Zoom out">－</button>
               <button type="button" onClick={() => { setSelected(null); globeCtl.current?.reset(); }} title="Reset view">RESET</button>
               <span className="gtm-toolbar-sep" />
-              {[['arcs', 'ARCS'], ['spikes', 'SPIKES'], ['labels', 'LABELS']].map(([k, l]) => (
-                <button key={k} type="button" className={layers[k] ? 'active' : ''} onClick={() => toggleLayer(k)}>{l}</button>
+              {LAYERS.filter(([k]) => snap?.radarConfigured || !['web', 'ddos', 'outages'].includes(k)).map(([k, l, tip]) => (
+                <button key={k} type="button" className={`${layers[k] ? 'active' : ''} layer-${k}`} title={`Show or hide: ${tip}`} aria-pressed={layers[k]} onClick={() => toggleLayer(k)}>{l}</button>
               ))}
             </div>
             {focus && (
@@ -303,6 +359,20 @@ export default function GlobalThreatMap() {
                   <StatTile tone="amber" label="Press-reported · 30d" value={country.attacks30d} />
                   <StatTile label="Botnet C2 online" value={country.c2Online} />
                 </div>
+                {outages.some((o) => o.country === country.code) && (
+                  <div>
+                    <h4 className="gtm-subhead">Network outages here</h4>
+                    <ul className="gtm-mini-events">
+                      {outages.filter((o) => o.country === country.code).slice(0, 4).map((o) => (
+                        <li key={o.id}>
+                          <span className={`gtm-chip tone-${o.ongoing ? 'green' : 'cyan'}`}>{o.ongoing ? 'ONGOING' : 'RESOLVED'}</span>
+                          <a href={o.url} target="_blank" rel="noopener noreferrer">{o.network || (o.scope === 'nationwide' ? 'Nationwide' : 'Network')}{o.mobile ? ' · mobile' : ''}</a>
+                          <span className="gtm-event-time">{timeAgo(o.start, now)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 <div className="gtm-country-lists">
                   <div><h4>Groups active here</h4><p>{country.groups.length ? country.groups.join(' · ') : 'None in the last 30 days'}</p></div>
                   <div><h4>Most targeted sectors</h4><p>{country.topSectors.length ? country.topSectors.map((s) => `${s.name} (${s.count})`).join(' · ') : 'Not reported'}</p></div>
@@ -333,7 +403,7 @@ export default function GlobalThreatMap() {
           <HudPanel code="B1" title="Live Event Stream" variant="bright" accent="orange"
             aside={<span className="hud-meta">{events.length} EVENTS</span>}>
             <div className="gtm-filters" role="group" aria-label="Filter events">
-              {['all', 'ransomware', 'attack', 'exploit', 'breach', 'botnet', 'malware'].map((f) => (
+              {['all', 'ransomware', 'attack', 'exploit', 'breach', 'botnet', 'malware', ...(snap?.radarConfigured ? ['outage'] : [])].map((f) => (
                 <button key={f} type="button" className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>
                   {f === 'all' ? 'ALL' : EVENT_META[f].label}
                 </button>
@@ -368,6 +438,42 @@ export default function GlobalThreatMap() {
               })}
             </ol>
           </HudPanel>
+
+          {snap?.radarConfigured && (
+            <HudPanel code="B2" title="Mobile & Internet Outages" accent="orange"
+              aside={<span className="hud-meta">{fmt(t.outagesOngoing)} ONGOING</span>}>
+              <div className="gtm-filters" role="group" aria-label="Which outages">
+                <button type="button" className={outageView === 'mobile' ? 'active' : ''} onClick={() => setOutageView('mobile')}>MOBILE NETWORKS ({outages.filter((o) => o.mobile).length})</button>
+                <button type="button" className={outageView === 'all' ? 'active' : ''} onClick={() => setOutageView('all')}>ALL ({outages.length})</button>
+              </div>
+              <ol className="gtm-list gtm-outages">
+                {listedOutages.length === 0 && <li className="gtm-empty">No {outageView === 'mobile' ? 'mobile network ' : ''}disruptions reported in the last 30 days.</li>}
+                {listedOutages.slice(0, 12).map((o) => (
+                  <li key={o.id} className={`${o.ongoing ? 'is-ongoing' : ''} ${o.country ? 'is-link' : ''}`}
+                    onClick={(ev) => { if (o.country && !ev.target.closest('a')) flyTo(o.country); }}>
+                    <div className="gtm-list-top">
+                      <span className={`gtm-chip tone-${o.ongoing ? 'green' : 'cyan'}`}>{o.ongoing ? 'ONGOING' : 'RESOLVED'}</span>
+                      {o.mobile && <span className="gtm-chip tone-green">MOBILE</span>}
+                      {!o.verified && <span className="gtm-muted" title="Detected automatically from a traffic drop; not yet confirmed by Cloudflare">auto-detected</span>}
+                      <span className="gtm-event-time">{timeAgo(o.start, now)}</span>
+                    </div>
+                    <div className="gtm-list-title">
+                      <a href={o.url} target="_blank" rel="noopener noreferrer">{o.network || (o.scope === 'nationwide' ? 'Nationwide disruption' : 'Network disruption')}</a>
+                      {o.countryName && <> · {o.countryName}</>}{o.asn && <span className="gtm-muted"> AS{o.asn}</span>}
+                    </div>
+                    <div className="gtm-list-desc">{o.description}</div>
+                    {(o.cause || o.end) && (
+                      <div className="gtm-event-advice">
+                        {o.cause && <>Cause: {o.cause}. </>}
+                        {o.end && !o.ongoing && <>Lasted {Math.max(1, Math.round((Date.parse(o.end) - Date.parse(o.start)) / 3600_000))}h.</>}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ol>
+              <p className="gtm-footnote">From Cloudflare Radar's outage centre and traffic-anomaly detection. Mobile networks are recognised by carrier name or the outage report.</p>
+            </HudPanel>
+          )}
         </section>
 
         <section className="gtm-bottom">

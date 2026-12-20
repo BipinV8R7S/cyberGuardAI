@@ -106,6 +106,7 @@ docker run -p 8080:8080 cyberguardai
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | — | Send real password-reset emails (otherwise codes are logged) |
 | `RANSOMWARE_LIVE_API_KEY` | — | Free key from ransomware.live/my. Needed on Cloud Run, where the public ransomware.live API answers 404; powers the globe hotspots and ransomware panels |
 | `ABUSECH_AUTH_KEY` | — | Free key from auth.abuse.ch; enables the New Malware panel and IOC counts (ThreatFox, MalwareBazaar, URLhaus) |
+| `CLOUDFLARE_API_TOKEN` | — | Free Cloudflare API token with the **Account › Radar › Read** permission (dash.cloudflare.com/profile/api-tokens). Adds the orange web-attack and violet DDoS arcs, the Attack Corridors panel and mobile/Internet outages |
 | `STATIC_DIR` | `/app/frontend/dist` (image) | Built frontend to serve |
 
 ## Notes

@@ -10,6 +10,31 @@ const MESH_IDLE = 'rgba(80, 165, 255, 0.32)';
 // Tooltips are HTML; feed text (group and country names) must not become markup.
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
 
+// One colour per attack type, used for the arcs and the page legend.
+export const ARC_COLORS = {
+  ransomware: ['rgba(255, 60, 80, 0.15)', 'rgba(255, 70, 90, 0.95)'],
+  web: ['rgba(255, 150, 40, 0.15)', 'rgba(255, 170, 50, 0.95)'],
+  ddos: ['rgba(165, 90, 255, 0.15)', 'rgba(190, 120, 255, 0.95)']
+};
+const OUTAGE_COLOR = { mobile: '#3dff9a', other: '#ffd23f' };
+
+function arcTip(a) {
+  if (a.type === 'web') return `<div class="globe-tip"><b>Web attacks (L7)</b><br/>${esc(a.fromName)} → ${esc(a.toName)}<br/>${a.share}% of all mitigated attack traffic · last 24h<br/><i>Cloudflare Radar</i></div>`;
+  if (a.type === 'ddos') return `<div class="globe-tip"><b>DDoS attacks (L3)</b><br/>${esc(a.fromName)} → ${esc(a.toName)}<br/>${a.share}% of network-layer attack traffic · last 24h<br/><i>Cloudflare Radar</i></div>`;
+  return `<div class="globe-tip"><b>Ransomware campaign</b><br/>Same group (${esc(a.group)}): ${esc(a.from)} → ${esc(a.to)}<br/><i>ransomware.live</i></div>`;
+}
+
+function outageMarker(o, onPick) {
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.className = `globe-outage ${o.mobile ? 'is-mobile' : ''} ${o.ongoing ? 'is-ongoing' : ''}`;
+  el.style.setProperty('--c', o.mobile ? OUTAGE_COLOR.mobile : OUTAGE_COLOR.other);
+  el.title = `${o.ongoing ? 'ONGOING' : 'Resolved'} ${o.mobile ? 'mobile network ' : ''}disruption — ${o.network || o.countryName || ''}\n${o.description || ''}`;
+  el.setAttribute('aria-label', el.title);
+  el.addEventListener('click', (ev) => { ev.stopPropagation(); onPick?.(o); });
+  return el;
+}
+
 /**
  * Mesh colour for a country's 30-day victim count: blue when quiet, shading
  * through violet to hot red only for the most-hit countries (log scale).
@@ -26,23 +51,26 @@ function heat(victims, max) {
 /**
  * Interactive 3D threat globe.
  *   countries: [{ code, ccn3, name, lat, lng, victims30d, ... }]
- *   arcs:      [{ startLat, startLng, endLat, endLng, group }]
+ *   arcs:      [{ type: 'ransomware' | 'web' | 'ddos', startLat, startLng, endLat, endLng, ... }]
+ *   outages:   [{ lat, lng, mobile, ongoing, network, description }] Internet / mobile network disruptions
  *   pulses:    [{ lat, lng, id }] locations of brand-new events (ring bursts)
  *   highlight: Set of country codes to emphasise (group / sector focus), or null
- *   layers:    { arcs, spikes, labels } visibility
+ *   layers:    { ransomware, web, ddos, outages, spikes, labels } visibility
  *   spin, speed: slow auto-rotation on/off and its speed
  *   controlRef: receives { zoom(factor), reset() }
  */
 const HOME_VIEW = { lat: 25, lng: -30, altitude: 1.9 };
 
 export default function ThreatGlobe({
-  countries, arcs, pulses, selected, onSelect,
-  highlight = null, layers = { arcs: true, spikes: true, labels: true }, spin = true, speed = 0.3, controlRef, onContextLost
+  countries, arcs, outages = [], pulses, selected, onSelect, onOutage,
+  highlight = null, layers = { ransomware: true, web: true, ddos: true, outages: true, spikes: true, labels: true }, spin = true, speed = 0.3, controlRef, onContextLost
 }) {
   const mountRef = useRef(null);
   const globeRef = useRef(null);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+  const onOutageRef = useRef(onOutage);
+  onOutageRef.current = onOutage;
 
   const spinRef = useRef({ spin, speed, selected });
   spinRef.current = { spin, speed, selected };
@@ -70,11 +98,11 @@ export default function ThreatGlobe({
       .hexPolygonMargin(0.45)
       .hexPolygonAltitude(0.006)
       .hexPolygonsTransitionDuration(600)
-      .arcStroke(0.45)
+      .arcStroke((a) => (a.type === 'ransomware' ? 0.45 : 0.35 + Math.min(0.9, (a.share || 0) / 12)))
       .arcDashLength(0.35)
       .arcDashGap(1.4)
       .arcDashInitialGap(() => Math.random() * 2)
-      .arcDashAnimateTime(2600)
+      .arcDashAnimateTime((a) => (a.type === 'ddos' ? 1600 : a.type === 'web' ? 2100 : 2600))
       .arcAltitudeAutoScale(0.45)
       .arcsTransitionDuration(0)
       .ringColor(() => (t) => `rgba(255, 70, 90, ${1 - t})`)
@@ -90,7 +118,9 @@ export default function ThreatGlobe({
       .pointAltitude((d) => d.alt)
       .pointRadius(0.32)
       .pointColor(() => '#ff3b4e')
-      .pointsTransitionDuration(600);
+      .pointsTransitionDuration(600)
+      .htmlAltitude(0.015)
+      .htmlTransitionDuration(0);
 
     // Real night-side Earth imagery, cooled slightly toward blue so the mesh reads on top.
     const material = globe.globeMaterial();
@@ -187,10 +217,24 @@ export default function ThreatGlobe({
       .labelLng((c) => c.lng)
       .labelText((c) => c.name.toUpperCase())
       .onLabelClick((c) => onSelectRef.current?.(c.code))
-      .arcsData(layers.arcs ? arcs : [])
-      .arcColor(() => ['rgba(255, 70, 90, 0.15)', 'rgba(255, 90, 60, 0.95)'])
-      .arcLabel((a) => `<div class="globe-tip">Same group (${esc(a.group)}): ${esc(a.from)} → ${esc(a.to)}</div>`);
+      .arcsData(arcs.filter((a) => layers[a.type || 'ransomware'] !== false))
+      .arcColor((a) => ARC_COLORS[a.type] || ARC_COLORS.ransomware)
+      .arcLabel(arcTip);
   }, [countries, arcs, maxVictims, highlight, layers]);
+
+  // Outage markers (mobile networks in green, others in amber). Rebuilt only when the list changes.
+  const outageSig = outages.map((o) => `${o.id}:${o.ongoing}`).join('|');
+  useEffect(() => {
+    const globe = globeRef.current;
+    if (!globe) return;
+    const shown = layers.outages === false ? [] : outages.filter((o) => o.lat != null && o.lng != null);
+    globe
+      .htmlElementsData(shown)
+      .htmlLat((o) => o.lat)
+      .htmlLng((o) => o.lng)
+      .htmlElement((o) => outageMarker(o, (x) => onOutageRef.current?.(x)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [outageSig, layers.outages]);
 
   // Slow spin: on unless switched off or a country is being inspected.
   useEffect(() => {
