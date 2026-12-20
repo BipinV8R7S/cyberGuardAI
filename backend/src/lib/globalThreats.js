@@ -155,7 +155,12 @@ export function createGlobalThreats({
     snapshot().catch((err) => console.error('[global] warm-up failed:', err.message));
   }
 
-  return { snapshot, warm };
+  /** Raw, cached data of one feed (e.g. "breaches", "feodo"), or null if it is unavailable. */
+  async function raw(id) {
+    try { return sources[id] ? await sources[id].get() : null; } catch { return null; }
+  }
+
+  return { snapshot, warm, raw };
 }
 
 /** Pure: turns raw feed data into the page model. Exported for tests. */
