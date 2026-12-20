@@ -1,0 +1,167 @@
+import { useEffect, useMemo, useRef } from 'react';
+import Globe from 'globe.gl';
+import { feature } from 'topojson-client';
+import worldTopo from 'world-atlas/countries-110m.json';
+import { cleanShapes } from './cleanShapes';
+
+const COUNTRY_SHAPES = cleanShapes(feature(worldTopo, worldTopo.objects.countries).features);
+const MESH_IDLE = 'rgba(80, 165, 255, 0.32)';
+
+// Tooltips are HTML; feed text (group and country names) must not become markup.
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+
+/**
+ * Mesh colour for a country's 30-day victim count: blue when quiet, shading
+ * through violet to hot red only for the most-hit countries (log scale).
+ */
+function heat(victims, max) {
+  if (!victims) return MESH_IDLE;
+  const t = Math.pow(Math.min(1, Math.log1p(victims) / Math.log1p(Math.max(max, 1))), 1.6);
+  const r = Math.round(90 + 165 * t);
+  const g = Math.round(150 - 100 * t);
+  const b = Math.round(255 - 175 * t);
+  return `rgba(${r}, ${g}, ${b}, ${(0.5 + 0.5 * t).toFixed(2)})`;
+}
+
+/**
+ * Interactive 3D threat globe.
+ *   countries: [{ code, ccn3, name, lat, lng, victims30d, ... }]
+ *   arcs:      [{ startLat, startLng, endLat, endLng, group }]
+ *   pulses:    [{ lat, lng, id }] locations of brand-new events (ring bursts)
+ */
+export default function ThreatGlobe({ countries, arcs, pulses, selected, onSelect }) {
+  const mountRef = useRef(null);
+  const globeRef = useRef(null);
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+
+  const byCcn3 = useMemo(() => new Map(countries.filter((c) => c.ccn3).map((c) => [c.ccn3, c])), [countries]);
+  const maxVictims = useMemo(() => countries.reduce((m, c) => Math.max(m, c.victims30d), 0), [countries]);
+
+  // Create the globe once.
+  useEffect(() => {
+    const el = mountRef.current;
+    const globe = Globe({ animateIn: true })(el)
+      .backgroundColor('rgba(0,0,0,0)')
+      .globeImageUrl('/textures/earth-night.jpg')
+      .bumpImageUrl('/textures/earth-topology.png')
+      .showGlobe(true)
+      .showAtmosphere(true)
+      .atmosphereColor('#3a8dff')
+      .atmosphereAltitude(0.22)
+      .hexPolygonResolution(3)
+      .hexPolygonMargin(0.45)
+      .hexPolygonAltitude(0.006)
+      .hexPolygonsTransitionDuration(600)
+      .arcStroke(0.45)
+      .arcDashLength(0.35)
+      .arcDashGap(1.4)
+      .arcDashInitialGap(() => Math.random() * 2)
+      .arcDashAnimateTime(2600)
+      .arcAltitudeAutoScale(0.45)
+      .arcsTransitionDuration(0)
+      .ringColor(() => (t) => `rgba(255, 70, 90, ${1 - t})`)
+      .ringMaxRadius(5)
+      .ringPropagationSpeed(2.2)
+      .ringRepeatPeriod(1400)
+      .labelSize(1.25)
+      .labelDotRadius(0.45)
+      .labelColor(() => 'rgba(240, 248, 255, 0.95)')
+      .labelResolution(3)
+      .labelAltitude(0.03)
+      .labelIncludeDot(true)
+      .pointAltitude((d) => d.alt)
+      .pointRadius(0.32)
+      .pointColor(() => '#ff3b4e')
+      .pointsTransitionDuration(600);
+
+    // Real night-side Earth imagery, cooled slightly toward blue so the mesh reads on top.
+    const material = globe.globeMaterial();
+    material.color.set('#9fc4ff');
+    material.emissive?.set?.('#06142e');
+    material.shininess = 8;
+
+    const controls = globe.controls();
+    controls.autoRotate = true;
+    controls.autoRotateSpeed = 0.35;
+    controls.enableDamping = true;
+    let resume;
+    const pause = () => {
+      controls.autoRotate = false;
+      clearTimeout(resume);
+      resume = setTimeout(() => { controls.autoRotate = true; }, 12_000);
+    };
+    controls.addEventListener('start', pause);
+    globe.pointOfView({ lat: 30, lng: -40, altitude: 1.9 });
+
+    const resize = () => globe.width(el.clientWidth).height(el.clientHeight);
+    const observer = new ResizeObserver(resize);
+    observer.observe(el);
+    resize();
+
+    globeRef.current = globe;
+    return () => {
+      clearTimeout(resume);
+      observer.disconnect();
+      controls.removeEventListener('start', pause);
+      globe._destructor?.();
+      el.replaceChildren();
+      globeRef.current = null;
+    };
+  }, []);
+
+  // Country mesh coloured by activity; clicking selects a country.
+  useEffect(() => {
+    const globe = globeRef.current;
+    if (!globe) return;
+    globe
+      .hexPolygonsData(COUNTRY_SHAPES)
+      .hexPolygonColor((f) => {
+        const c = byCcn3.get(f.id);
+        if (selected && c && c.code === selected) return '#ffe066';
+        return heat(c?.victims30d, maxVictims);
+      })
+      .hexPolygonLabel((f) => {
+        const c = byCcn3.get(f.id);
+        const name = esc(c?.name || f.properties.name);
+        return c
+          ? `<div class="globe-tip"><b>${name}</b><br/>${c.victims30d} ransomware victims (30d)<br/>${c.victims7d} in the last 7 days${c.c2Online ? `<br/>${c.c2Online} botnet C2 online` : ''}</div>`
+          : `<div class="globe-tip"><b>${name}</b><br/>No claims in the last 30 days</div>`;
+      })
+      .onHexPolygonClick((f) => {
+        const c = byCcn3.get(f.id);
+        if (c) onSelectRef.current?.(c.code);
+      });
+  }, [byCcn3, maxVictims, selected]);
+
+  // Hotspot spikes, labels for the most-hit countries, arcs and pulses.
+  useEffect(() => {
+    const globe = globeRef.current;
+    if (!globe) return;
+    const hot = countries.filter((c) => c.victims30d > 0);
+    globe
+      .pointsData(hot.map((c) => ({ ...c, alt: 0.01 + 0.18 * (Math.log1p(c.victims30d) / Math.log1p(Math.max(maxVictims, 1))) })))
+      .pointLabel((c) => `<div class="globe-tip"><b>${esc(c.name)}</b><br/>${c.victims30d} victims (30d)</div>`)
+      .onPointClick((c) => onSelectRef.current?.(c.code))
+      .labelsData(hot.slice(0, 12))
+      .labelLat((c) => c.lat)
+      .labelLng((c) => c.lng)
+      .labelText((c) => c.name.toUpperCase())
+      .onLabelClick((c) => onSelectRef.current?.(c.code))
+      .arcsData(arcs)
+      .arcColor(() => ['rgba(255, 70, 90, 0.15)', 'rgba(255, 90, 60, 0.95)'])
+      .arcLabel((a) => `<div class="globe-tip">Same group (${esc(a.group)}): ${esc(a.from)} → ${esc(a.to)}</div>`);
+  }, [countries, arcs, maxVictims]);
+
+  useEffect(() => {
+    globeRef.current?.ringsData(pulses);
+  }, [pulses]);
+
+  // Fly to a selected country.
+  useEffect(() => {
+    const c = countries.find((x) => x.code === selected);
+    if (c && globeRef.current) globeRef.current.pointOfView({ lat: c.lat, lng: c.lng, altitude: 1.35 }, 1200);
+  }, [selected, countries]);
+
+  return <div ref={mountRef} className="threat-globe" />;
+}
