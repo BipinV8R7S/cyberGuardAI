@@ -67,7 +67,16 @@ export async function fetchJson(fetchFn, url, { timeoutMs = 25_000, ...init } = 
   } catch (err) {
     throw new Error(err.name === 'TimeoutError' ? `timed out after ${timeoutMs / 1000}s` : `unreachable (${err.cause?.code || err.message})`);
   }
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    // Many APIs explain a refusal in a JSON "message" field ("Invalid API key"); keep it short.
+    let reason = '';
+    try {
+      const body = await res.json();
+      const msg = typeof body?.message === 'string' ? body.message : typeof body?.error === 'string' ? body.error : '';
+      reason = msg.replace(/\s+/g, ' ').trim().slice(0, 80);
+    } catch { /* no JSON body */ }
+    throw new Error(reason ? `HTTP ${res.status}: ${reason}` : `HTTP ${res.status}`);
+  }
   try {
     return await res.json();
   } catch {
