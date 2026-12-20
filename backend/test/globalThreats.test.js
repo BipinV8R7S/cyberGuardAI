@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildSnapshot, createGlobalThreats, lookupCountry, parseTime, shortAction } from '../src/lib/globalThreats.js';
+import { buildSnapshot, createGlobalThreats, isMobileNetwork, lookupCountry, parseTime, shortAction } from '../src/lib/globalThreats.js';
 import { CachedSource } from '../src/lib/cachedSource.js';
 import { createOsintDirectory, trimOsintTree } from '../src/lib/osint.js';
 import { startServer } from './helpers.js';
@@ -268,4 +268,92 @@ test('trims pasted keys and reports the API refusal message', async () => {
   assert.ok(fn.calls.filter((c) => c.url.includes('api-pro')).every((c) => c.init.headers['X-API-KEY'] === 'rl-key'));
   assert.equal(s.sources.find((x) => x.id === 'ransomware').error, 'HTTP 403: Invalid API key');
   assert.equal(s.sources.find((x) => x.id === 'kev').error, 'HTTP 404');
+});
+
+const RADAR = {
+  radarL7: [
+    { originCountryAlpha2: 'CN', originCountryName: 'China', targetCountryAlpha2: 'US', targetCountryName: 'United States', value: '16.9', rank: 1 },
+    { originCountryAlpha2: 'US', originCountryName: 'United States', targetCountryAlpha2: 'US', targetCountryName: 'United States', value: '8', rank: 2 }
+  ],
+  radarL3: [{ originCountryAlpha2: 'BR', targetCountryAlpha2: 'US', value: '11.46', rank: 1 }],
+  radarOutages: [
+    {
+      id: 'o1', description: 'Movistar Colombia experienced a major disruption to its fixed and mobile Internet services.',
+      startDate: hoursAgo(20), endDate: null, asnsDetails: [{ asn: '3816', name: 'COLOMBIA TELECOMUNICACIONES', location: { code: 'CO', name: 'Colombia' } }],
+      locationsDetails: [], outage: { outageCause: 'NETWORK_PROBLEM', outageType: 'NETWORK' }, linkedUrl: 'https://example.com/status'
+    },
+    {
+      id: 'o2', description: 'A power outage caused a drop in Internet traffic.', startDate: hoursAgo(400), endDate: hoursAgo(390),
+      asnsDetails: [], locationsDetails: [{ code: 'PF', name: 'French Polynesia' }], outage: { outageCause: 'POWER_OUTAGE', outageType: 'NATIONWIDE' }
+    }
+  ],
+  radarAnomalies: [
+    { uuid: 'a1', type: 'AS', status: 'UNVERIFIED', startDate: hoursAgo(10), endDate: hoursAgo(4), asnDetails: { asn: '27653', name: 'Digicel Haiti', location: { code: 'HT', name: 'Haiti' } } },
+    { uuid: 'a2', type: 'LOCATION', status: 'UNVERIFIED', startDate: hoursAgo(3), endDate: null, locationDetails: { code: 'CG', name: 'Congo' } },
+    { uuid: 'a3', type: 'AS', status: 'VERIFIED', startDate: hoursAgo(20), outageId: 'o1', asnDetails: { asn: '3816', name: 'COLOMBIA TELECOMUNICACIONES', location: { code: 'CO' } } }
+  ]
+};
+
+test('colours arcs by attack type from Cloudflare Radar origin → target pairs', () => {
+  const s = buildSnapshot({ ...FEEDS, ...RADAR }, NOW, { radarConfigured: true });
+  const byType = (t) => s.arcs.filter((a) => a.type === t).map((a) => `${a.from}>${a.to}`);
+  assert.deepEqual(byType('ransomware').sort(), ['DE>US', 'GB>DE']);
+  assert.deepEqual(byType('web'), ['CN>US'], 'a country attacking itself is not drawn');
+  assert.deepEqual(byType('ddos'), ['BR>US']);
+  assert.equal(s.arcs.find((a) => a.type === 'web').share, 16.9);
+  assert.equal(s.attackPairs.web.length, 2, 'but it is still listed');
+  assert.equal(s.totals.attackPairs24h, 3);
+});
+
+test('lists outages and anomalies, flags mobile networks and skips duplicates', () => {
+  const s = buildSnapshot({ ...FEEDS, ...RADAR }, NOW, { radarConfigured: true });
+  assert.deepEqual(s.outages.map((o) => o.id), ['anomaly:a2', 'outage:o1', 'anomaly:a1', 'outage:o2'], 'ongoing first, then newest');
+  const movistar = s.outages.find((o) => o.id === 'outage:o1');
+  assert.equal(movistar.mobile, true);
+  assert.equal(movistar.ongoing, true);
+  assert.equal(movistar.cause, 'network problem');
+  assert.equal(movistar.country, 'CO');
+  assert.equal(s.outages.find((o) => o.id === 'anomaly:a1').mobile, true, 'Digicel is a mobile carrier');
+  assert.equal(s.outages.find((o) => o.id === 'outage:o2').mobile, false);
+  assert.equal(s.totals.outagesOngoing, 2);
+  assert.equal(s.totals.mobileOutages, 2);
+  assert.equal(s.totals.mobileOutagesOngoing, 1);
+  assert.equal(s.countries.find((c) => c.code === 'CO').outagesActive, 1);
+  assert.ok(s.events.some((e) => e.type === 'outage' && e.country === 'HT'));
+});
+
+test('Radar numbers are null, not zero, without a Cloudflare token', () => {
+  const s = buildSnapshot(FEEDS, NOW);
+  assert.equal(s.radarConfigured, false);
+  assert.equal(s.totals.outagesOngoing, null);
+  assert.deepEqual(s.outages, []);
+  assert.ok(s.arcs.every((a) => a.type === 'ransomware'));
+});
+
+test('isMobileNetwork recognises carriers and mobile wording', () => {
+  assert.equal(isMobileNetwork('Vodafone Egypt', null), true);
+  assert.equal(isMobileNetwork('FACEBOOK', 'A Meta outage disrupted Facebook'), false);
+  assert.equal(isMobileNetwork(null, 'cellular service was cut'), true);
+});
+
+test('calls Cloudflare Radar with the bearer token only when one is set', async () => {
+  const radar = 'https://api.cloudflare.com/client/v4/radar/';
+  const fetchFn = fakeFetch({
+    [`${radar}attacks/layer7`]: { success: true, result: { top_0: RADAR.radarL7 } },
+    [`${radar}attacks/layer3`]: { success: true, result: { top_0: RADAR.radarL3 } },
+    [`${radar}annotations/outages`]: { success: true, result: { annotations: RADAR.radarOutages } },
+    [`${radar}traffic_anomalies`]: { success: true, result: { trafficAnomalies: RADAR.radarAnomalies } }
+  });
+  const s = await createGlobalThreats({ fetchFn, now: () => NOW, abuseKey: '', ransomwareKey: '', cloudflareToken: ' cf-token\n' }).snapshot();
+  const calls = fetchFn.calls.filter((c) => c.url.startsWith(radar));
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every((c) => c.init.headers.Authorization === 'Bearer cf-token'));
+  assert.equal(s.radarConfigured, true);
+  for (const id of ['radarL7', 'radarL3', 'radarOutages', 'radarAnomalies']) assert.ok(s.sources.find((x) => x.id === id).ok, id);
+  assert.equal(s.outages.length, 4);
+
+  const none = fakeFetch({});
+  const s2 = await createGlobalThreats({ fetchFn: none, now: () => NOW, abuseKey: '', ransomwareKey: '', cloudflareToken: '' }).snapshot();
+  assert.ok(!none.calls.some((c) => c.url.startsWith(radar)));
+  assert.ok(!s2.sources.some((x) => x.id.startsWith('radar')));
 });

@@ -12,6 +12,9 @@ import { CachedSource, fetchJson } from './cachedSource.js';
  *   abuse.ch Feodo   botnet command-and-control servers
  *   abuse.ch ThreatFox / MalwareBazaar / URLhaus  new malware, IOCs and malware URLs
  *                    (only when ABUSECH_AUTH_KEY is set; free key from auth.abuse.ch)
+ *   Cloudflare Radar  top web-attack (Layer 7) and DDoS (Layer 3) origin→target country pairs,
+ *                    verified Internet outages and live traffic anomalies, including mobile carriers
+ *                    (only when CLOUDFLARE_API_TOKEN is set; free token with "Radar: Read")
  */
 
 const HOUR = 60 * 60 * 1000;
@@ -58,8 +61,21 @@ export const SOURCE_INFO = {
   feodo: { name: 'abuse.ch Feodo Tracker — botnet C2', home: 'https://feodotracker.abuse.ch' },
   threatfox: { name: 'abuse.ch ThreatFox — IOCs', home: 'https://threatfox.abuse.ch' },
   malwarebazaar: { name: 'abuse.ch MalwareBazaar — samples', home: 'https://bazaar.abuse.ch' },
-  urlhaus: { name: 'abuse.ch URLhaus — malware URLs', home: 'https://urlhaus.abuse.ch' }
+  urlhaus: { name: 'abuse.ch URLhaus — malware URLs', home: 'https://urlhaus.abuse.ch' },
+  radarL7: { name: 'Cloudflare Radar — web attacks (L7)', home: 'https://radar.cloudflare.com/security/application-layer' },
+  radarL3: { name: 'Cloudflare Radar — DDoS attacks (L3)', home: 'https://radar.cloudflare.com/security/network-layer' },
+  radarOutages: { name: 'Cloudflare Radar — Internet outages', home: 'https://radar.cloudflare.com/outage-center' },
+  radarAnomalies: { name: 'Cloudflare Radar — traffic anomalies', home: 'https://radar.cloudflare.com/outage-center' }
 };
+
+// Networks whose name or outage note marks them as mobile carriers.
+const MOBILE_TEXT = /\b(mobile|cellular|wireless|gsm|lte|4g|5g)\b/i;
+const MOBILE_CARRIERS = /\b(digicel|vodafone|vodacom|mtn|airtel|safaricom|movistar|claro|tigo|telcel|t-mobile|verizon wireless|jio|ooredoo|zain|etisalat|turkcell|beeline|megafon|mts|ufone|jazz|telenor|robi|grameenphone|banglalink|celcom|maxis|digi|globe telecom|smart communications|telkomsel|indosat|xl axiata|viettel|cell c|tele2|orange|natcom|lumitel|libyana|almadar|asiacell|korek|roshan|ncell|dialog|mobitel|unitel|moov|africell|glo\b|9mobile|halotel|econet|netone|telecel|liberty latin|entel|bitel|wom\b|cnt\b)/i;
+
+/** True when an outage or anomaly concerns a mobile network. */
+export function isMobileNetwork(name, description) {
+  return MOBILE_TEXT.test(description || '') || MOBILE_TEXT.test(name || '') || MOBILE_CARRIERS.test(name || '') || MOBILE_CARRIERS.test(description || '');
+}
 
 function monthPaths(now) {
   const d = new Date(now);
@@ -80,11 +96,13 @@ export function listOf(reply) {
 export function createGlobalThreats({
   fetchFn = fetch, now = () => Date.now(),
   abuseKey = process.env.ABUSECH_AUTH_KEY,
-  ransomwareKey = process.env.RANSOMWARE_LIVE_API_KEY
+  ransomwareKey = process.env.RANSOMWARE_LIVE_API_KEY,
+  cloudflareToken = process.env.CLOUDFLARE_API_TOKEN
 } = {}) {
   // Keys pasted into a secret often carry a stray space or newline.
   abuseKey = (abuseKey || '').trim();
   ransomwareKey = (ransomwareKey || '').trim();
+  cloudflareToken = (cloudflareToken || '').trim();
   const get = (url, init = {}) => fetchJson(fetchFn, url, { ...init, headers: { 'User-Agent': USER_AGENT, ...init.headers } });
   const abuseHeaders = abuseKey ? { 'Auth-Key': abuseKey } : null;
   const opts = (ttlMs) => ({ ttlMs, now });
@@ -139,6 +157,18 @@ export function createGlobalThreats({
     }, opts(5 * 60 * 1000));
   }
 
+  if (cloudflareToken) {
+    const radar = async (path) => {
+      const r = await get(`https://api.cloudflare.com/client/v4/radar/${path}`, { headers: { Authorization: `Bearer ${cloudflareToken}` } });
+      if (r?.success === false) throw new Error(r.errors?.[0]?.message || 'Cloudflare Radar refused the request');
+      return r?.result || {};
+    };
+    sources.radarL7 = new CachedSource(async () => (await radar('attacks/layer7/top/attacks?limit=25&dateRange=1d')).top_0 || [], opts(15 * 60 * 1000));
+    sources.radarL3 = new CachedSource(async () => (await radar('attacks/layer3/top/attacks?limit=25&dateRange=1d')).top_0 || [], opts(15 * 60 * 1000));
+    sources.radarOutages = new CachedSource(async () => (await radar('annotations/outages?limit=100&dateRange=30d')).annotations || [], opts(15 * 60 * 1000));
+    sources.radarAnomalies = new CachedSource(async () => (await radar('traffic_anomalies?limit=100&dateRange=7d')).trafficAnomalies || [], opts(10 * 60 * 1000));
+  }
+
   async function snapshot() {
     const ids = Object.keys(sources);
     const values = await Promise.all(ids.map((id) => sources[id].get()));
@@ -146,7 +176,8 @@ export function createGlobalThreats({
     return buildSnapshot(data, now(), {
       sources: ids.map((id) => ({ id, ...SOURCE_INFO[id], ...sources[id].status() })),
       abuseKeyConfigured: Boolean(abuseHeaders),
-      ransomwareKeyConfigured: Boolean(pro)
+      ransomwareKeyConfigured: Boolean(pro),
+      radarConfigured: Boolean(cloudflareToken)
     });
   }
 
@@ -164,12 +195,12 @@ export function createGlobalThreats({
 }
 
 /** Pure: turns raw feed data into the page model. Exported for tests. */
-export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = false, ransomwareKeyConfigured = false } = {}) {
+export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = false, ransomwareKeyConfigured = false, radarConfigured = false } = {}) {
   const within = (t, ms) => t != null && t <= nowMs + HOUR && nowMs - t <= ms;
   const byCountry = new Map();
   const countryEntry = (c) => {
     if (!byCountry.has(c.code)) {
-      byCountry.set(c.code, { ...c, victims24h: 0, victims7d: 0, victims30d: 0, attacks30d: 0, c2Online: 0, groups: new Set(), sectors: new Map() });
+      byCountry.set(c.code, { ...c, victims24h: 0, victims7d: 0, victims30d: 0, attacks30d: 0, c2Online: 0, outagesActive: 0, groups: new Set(), sectors: new Map() });
     }
     return byCountry.get(c.code);
   };
@@ -233,10 +264,84 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
       const key = `${group}|${a.code}|${b.code}`;
       if (a.code === b.code || seenArc.has(key)) continue;
       seenArc.add(key);
-      arcs.push({ group, from: a.code, to: b.code, startLat: a.lat, startLng: a.lng, endLat: b.lat, endLng: b.lng, time: iso(list[i].time) });
+      arcs.push({ type: 'ransomware', group, from: a.code, to: b.code, startLat: a.lat, startLng: a.lng, endLat: b.lat, endLng: b.lng, time: iso(list[i].time) });
     }
   }
   arcs.sort((a, b) => Date.parse(b.time) - Date.parse(a.time));
+
+  // --- Cloudflare Radar: top attack origin → target pairs (last 24 hours) ------------
+  const attackArcs = [];
+  for (const [type, list] of [['web', data.radarL7], ['ddos', data.radarL3]]) {
+    for (const p of (Array.isArray(list) ? list : [])) {
+      const a = lookupCountry(p.originCountryAlpha2);
+      const b = lookupCountry(p.targetCountryAlpha2);
+      if (!a || !b) continue;
+      attackArcs.push({
+        type, from: a.code, to: b.code, fromName: a.name, toName: b.name,
+        share: Math.round(Number(p.value) * 100) / 100 || 0, rank: Number(p.rank) || null,
+        startLat: a.lat, startLng: a.lng, endLat: b.lat, endLng: b.lng, time: iso(nowMs)
+      });
+    }
+  }
+  const topPairs = (type) => attackArcs.filter((x) => x.type === type).sort((x, y) => y.share - x.share)
+    .map(({ from, to, fromName, toName, share }) => ({ from, to, fromName, toName, share }));
+
+  // --- Cloudflare Radar: Internet outages and traffic anomalies -----------------------
+  const outages = [];
+  const seenOutage = new Set();
+  for (const o of (Array.isArray(data.radarOutages) ? data.radarOutages : [])) {
+    const start = parseTime(o.startDate);
+    if (!within(start, 30 * DAY)) continue;
+    const end = parseTime(o.endDate);
+    const nets = Array.isArray(o.asnsDetails) ? o.asnsDetails : [];
+    const locs = Array.isArray(o.locationsDetails) ? o.locationsDetails : [];
+    const code = nets[0]?.location?.code || locs[0]?.code || null;
+    const place = lookupCountry(code);
+    const network = nets.map((n) => n.name).filter(Boolean).join(', ') || null;
+    const description = clean(o.description);
+    if (o.id) seenOutage.add(String(o.id));
+    outages.push({
+      id: `outage:${o.id}`, kind: 'outage', verified: true,
+      network, asn: nets[0]?.asn ? Number(nets[0].asn) : null,
+      country: place?.code || null, countryName: place?.name || locs[0]?.name || null, lat: place?.lat ?? null, lng: place?.lng ?? null,
+      start: iso(start), end: iso(end), ongoing: end == null || end > nowMs,
+      cause: clean(o.outage?.outageCause)?.toLowerCase().replace(/_/g, ' ') || null,
+      scope: clean(o.outage?.outageType)?.toLowerCase() || null,
+      description, url: clean(o.linkedUrl) || 'https://radar.cloudflare.com/outage-center',
+      mobile: isMobileNetwork(network, description)
+    });
+  }
+  for (const a of (Array.isArray(data.radarAnomalies) ? data.radarAnomalies : [])) {
+    const start = parseTime(a.startDate);
+    if (!within(start, 7 * DAY) || (a.outageId && seenOutage.has(String(a.outageId)))) continue;
+    const end = parseTime(a.endDate);
+    const net = a.asnDetails;
+    const code = net?.location?.code || a.locationDetails?.code || null;
+    const place = lookupCountry(code);
+    outages.push({
+      id: `anomaly:${a.uuid}`, kind: 'anomaly', verified: a.status === 'VERIFIED',
+      network: clean(net?.name), asn: net?.asn ? Number(net.asn) : null,
+      country: place?.code || null, countryName: place?.name || a.locationDetails?.name || null, lat: place?.lat ?? null, lng: place?.lng ?? null,
+      start: iso(start), end: iso(end), ongoing: end == null || end > nowMs,
+      cause: null, scope: net ? 'network' : 'nationwide',
+      description: net ? `Traffic drop detected on ${net.name}` : `Nationwide traffic drop detected in ${place?.name || code}`,
+      url: net?.asn ? `https://radar.cloudflare.com/as${net.asn}` : (code ? `https://radar.cloudflare.com/${code.toLowerCase()}` : 'https://radar.cloudflare.com/outage-center'),
+      mobile: isMobileNetwork(net?.name, null)
+    });
+  }
+  outages.sort((x, y) => (y.ongoing - x.ongoing) || Date.parse(y.start) - Date.parse(x.start));
+  for (const o of outages) {
+    const place = lookupCountry(o.country);
+    // Every outage country gets an entry so the page can open its report.
+    if (place) countryEntry(place).outagesActive += o.ongoing ? 1 : 0;
+    if (within(Date.parse(o.start), 3 * DAY)) {
+      events.push({
+        id: o.id, type: 'outage', time: o.start,
+        title: `${o.ongoing ? 'Ongoing' : 'Resolved'} ${o.mobile ? 'mobile network' : o.scope === 'nationwide' ? 'nationwide' : 'network'} disruption${o.network ? ` — ${o.network}` : ''}`,
+        detail: o.description || 'Traffic disruption', country: o.country, url: o.url
+      });
+    }
+  }
 
   // --- Press-reported cyberattacks --------------------------------------------------
   const attacks = (Array.isArray(data.attacks) ? data.attacks : [])
@@ -337,7 +442,7 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
   // --- Assemble -----------------------------------------------------------------------
   // Ransomware claims vastly outnumber everything else, so each event type gets
   // its own share of the stream (newest first within a type) before merging.
-  const EVENT_SHARE = { ransomware: 36, attack: 14, exploit: 10, breach: 8, botnet: 6, malware: 16 };
+  const EVENT_SHARE = { ransomware: 36, attack: 14, exploit: 10, breach: 8, botnet: 6, malware: 16, outage: 10 };
   const byTime = (a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0);
   const balanced = Object.entries(EVENT_SHARE).flatMap(([type, n]) => events.filter((e) => e.type === type).sort(byTime).slice(0, n));
   balanced.sort(byTime);
@@ -345,7 +450,7 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
     .map((c) => ({
       code: c.code, ccn3: c.ccn3, name: c.name, lat: c.lat, lng: c.lng,
       victims24h: c.victims24h, victims7d: c.victims7d, victims30d: c.victims30d,
-      attacks30d: c.attacks30d, c2Online: c.c2Online,
+      attacks30d: c.attacks30d, c2Online: c.c2Online, outagesActive: c.outagesActive,
       groups: [...c.groups].slice(0, 8),
       topSectors: [...c.sectors.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, count]) => ({ name, count }))
     }))
@@ -357,6 +462,7 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
     sources,
     abuseKeyConfigured,
     ransomwareKeyConfigured,
+    radarConfigured,
     totals: {
       ransomwareVictims24h: victims.filter((v) => within(v.time, DAY)).length,
       ransomwareVictims7d: victims.filter((v) => within(v.time, 7 * DAY)).length,
@@ -380,10 +486,18 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
       malwareFamilies24h: abuseKeyConfigured ? families.size : null,
       newSamples24h: abuseKeyConfigured ? samples.length : null,
       malwareUrls24h: abuseKeyConfigured ? malwareUrls.length : null,
-      malwareUrlsOnline: abuseKeyConfigured ? malwareUrls.filter((u) => u.url_status === 'online').length : null
+      malwareUrlsOnline: abuseKeyConfigured ? malwareUrls.filter((u) => u.url_status === 'online').length : null,
+      outagesOngoing: radarConfigured ? outages.filter((o) => o.ongoing).length : null,
+      mobileOutages: radarConfigured ? outages.filter((o) => o.mobile).length : null,
+      mobileOutagesOngoing: radarConfigured ? outages.filter((o) => o.mobile && o.ongoing).length : null,
+      attackPairs24h: radarConfigured ? attackArcs.length : null
     },
     countries: countriesOut,
-    arcs: arcs.slice(0, 90),
+    // Ransomware spread first, then the Radar attack pairs; each arc has a type for its colour.
+    // (A country attacking itself cannot be drawn as an arc; it still appears in attackPairs.)
+    arcs: [...arcs.slice(0, 90), ...attackArcs.filter((x) => x.from !== x.to)],
+    attackPairs: { web: topPairs('web'), ddos: topPairs('ddos') },
+    outages: outages.slice(0, 60),
     events: balanced,
     // Newest leak-site victims (30 days) so the page can drill into one group, sector or country.
     victims: [...victims]
