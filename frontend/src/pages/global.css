@@ -481,3 +481,6 @@ button.gtm-stat { font: inherit; color: inherit; text-align: left; border-top: 0
 .gtm-mini-events li { display: flex; align-items: center; gap: 8px; font-size: 0.86rem; }
 .gtm-mini-events .gtm-event-time { margin-left: auto; }
 @media (max-width: 820px) { .gtm-toolbar { max-width: calc(100% - 24px); top: 40px; } }
+
+.gtm-gl-lost { position: absolute; inset: auto 20% 50% 20%; z-index: 4; padding: 12px 16px; text-align: center; color: #ffd7dc;
+  background: rgba(40, 0, 10, 0.7); border: 1px solid rgba(255, 90, 110, 0.6); backdrop-filter: blur(6px); }

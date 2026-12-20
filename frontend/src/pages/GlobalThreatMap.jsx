@@ -83,6 +83,8 @@ export default function GlobalThreatMap() {
   const [layers, setLayers] = useState({ arcs: true, spikes: true, labels: true });
   const [spin, setSpin] = useState(true);
   const [speed, setSpeed] = useState(0.3);
+  const [globeKey, setGlobeKey] = useState(0); // bumped to rebuild the globe if the GPU resets it
+  const [glResets, setGlResets] = useState(0);
   const globeCtl = useRef(null);
   const streamRef = useRef(null);
   const firstSeen = useRef(new Map()); // event id -> first time this page saw it
@@ -248,7 +250,11 @@ export default function GlobalThreatMap() {
             <span className="gtm-corner tl" /><span className="gtm-corner tr" /><span className="gtm-corner bl" /><span className="gtm-corner br" />
             {snap ? (
               <ThreatGlobe countries={snap.countries} arcs={shownArcs} pulses={allPulses} selected={selected} onSelect={setSelected}
-                highlight={highlight} layers={layers} spin={spin} speed={speed} controlRef={globeCtl} />
+                highlight={highlight} layers={layers} spin={spin} speed={speed} controlRef={globeCtl}
+                key={globeKey} onContextLost={() => {
+                  setGlResets((n) => n + 1);
+                  if (glResets < 3) setTimeout(() => setGlobeKey((k) => k + 1), 800);
+                }} />
             ) : (
               <p className="loading-text gtm-globe-loading">Initialising orbital view<span className="blink">_</span></p>
             )}
@@ -258,6 +264,11 @@ export default function GlobalThreatMap() {
               <span><i className="lg-arc" /> Same group, consecutive victims</span>
               <span><i className="lg-ring" /> New event</span>
             </div>
+            {glResets >= 3 && (
+              <div className="gtm-gl-lost">
+                Your graphics card keeps resetting the 3D view. Close other heavy tabs, or <button type="button" className="link-btn" onClick={() => { setGlResets(0); setGlobeKey((k) => k + 1); }}>try again</button>. All panels keep updating.
+              </div>
+            )}
             <div className="gtm-hint">Drag to rotate · scroll to zoom · click a country</div>
             <div className="gtm-toolbar" role="toolbar" aria-label="Globe controls">
               <button type="button" className={spin ? 'active' : ''} onClick={() => setSpin((v) => !v)} title="Slow auto-rotation">{spin ? '❚❚ SPIN' : '▶ SPIN'}</button>
