@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HttpError, asyncRoute } from '../lib/validation.js';
+import { FraudWorker } from '../lib/fraudWorker.js';
 
 const ML_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../ml');
 // First run trains the models, which takes a few seconds.
@@ -22,7 +23,11 @@ export function parseTransaction(body) {
   return { amount, device_score: deviceScore, velocity, merchant_risk: merchantRisk };
 }
 
-/** Runs backend/ml/predict.py, sending the transaction as JSON on stdin. */
+/**
+ * Runs backend/ml/predict.py once for a single transaction (JSON on stdin).
+ * Slow (pays Python + model startup every call); kept for scripts and debugging.
+ * The API uses the long-lived worker below instead.
+ */
 export function runPython(transaction, { python = process.env.PYTHON || 'python3' } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(python, [path.join(ML_DIR, 'predict.py')], { cwd: ML_DIR });
@@ -58,7 +63,14 @@ export function runPython(transaction, { python = process.env.PYTHON || 'python3
   });
 }
 
-export function createFraudRouter({ score = runPython } = {}) {
+let sharedWorker;
+/** The process-wide scoring worker, created on first use. */
+export function getFraudWorker() {
+  if (!sharedWorker) sharedWorker = new FraudWorker({ script: path.join(ML_DIR, 'predict.py'), cwd: ML_DIR });
+  return sharedWorker;
+}
+
+export function createFraudRouter({ score = (tx) => getFraudWorker().score(tx) } = {}) {
   const router = Router();
 
   router.post('/score', asyncRoute(async (req, res) => {

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createApp, seedDemoUser, DEMO_EMAIL } from './app.js';
 import { createStore, createPostgresStore } from './store.js';
 import { createMailer } from './lib/mailer.js';
+import { getFraudWorker } from './routes/fraud.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Cloud Run and most PaaS inject PORT (commonly 8080); default to 4000 locally.
@@ -55,7 +56,20 @@ const app = createApp({
   staticDir: haveStatic ? staticDir : null
 });
 
-app.listen(port, host, () => {
+// Load the fraud models now so the first scoring request doesn't pay for it.
+const fraudWorker = getFraudWorker();
+fraudWorker.warm();
+
+const server = app.listen(port, host, () => {
   console.log(`CyberGuard AI backend listening on http://${host}:${port}`);
   console.log(`Store: ${store.kind} | Mail: ${mailer.configured ? 'SMTP' : 'console'} | Static: ${haveStatic ? staticDir : 'none'}`);
 });
+
+// Cloud Run sends SIGTERM before stopping an instance.
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.once(signal, () => {
+    fraudWorker.stop();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  });
+}

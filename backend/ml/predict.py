@@ -3,6 +3,12 @@
 Reads a JSON object from stdin:
     {"amount": 120.5, "device_score": 0.4, "velocity": 1, "merchant_risk": 2}
 and prints a JSON result to stdout. Trains the models first if they are missing.
+
+With --serve it stays running for the backend: it loads the models once, prints
+{"ready": true}, then answers one JSON line per request on stdin:
+    {"id": 1, "tx": {...}}  ->  {"id": 1, "result": {...}}  or  {"id": 1, "error": "..."}
+Loading scikit-learn/XGBoost dominates the cost of a single score, so keeping
+one process alive makes each request take milliseconds instead of seconds.
 """
 import contextlib
 import json
@@ -78,10 +84,42 @@ def score_transaction(tx, models):
     }
 
 
+def serve(model_dir):
+    """Answers newline-delimited JSON requests until stdin closes."""
+    models = load_models(model_dir)
+    out = sys.stdout
+    # Anything else that prints (library warnings, training reports) must not
+    # corrupt the protocol stream, so route stray stdout to stderr.
+    sys.stdout = sys.stderr
+
+    def reply(message):
+        out.write(json.dumps(message) + '\n')
+        out.flush()
+
+    reply({'ready': True})
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        request_id = None
+        try:
+            request = json.loads(line)
+            request_id = request.get('id') if isinstance(request, dict) else None
+            if not isinstance(request, dict) or 'tx' not in request:
+                raise ValueError('request must be an object with "id" and "tx"')
+            reply({'id': request_id, 'result': score_transaction(request['tx'], models)})
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            reply({'id': request_id, 'error': f'Invalid input: {exc}'})
+
+
 def main():
+    model_dir = os.environ.get('MODEL_DIR', DEFAULT_MODEL_DIR)
+    if '--serve' in sys.argv[1:]:
+        serve(model_dir)
+        return
     try:
         tx = json.load(sys.stdin)
-        result = score_transaction(tx, load_models(os.environ.get('MODEL_DIR', DEFAULT_MODEL_DIR)))
+        result = score_transaction(tx, load_models(model_dir))
     except (ValueError, json.JSONDecodeError) as exc:
         print(f'Invalid input: {exc}', file=sys.stderr)
         sys.exit(2)

@@ -113,7 +113,9 @@ docker run -p 8080:8080 cyberguardai
   instances and survives cold starts. Without it, the JSON store is per-instance
   and resets on cold start — fine for a demo only. For Cloud SQL, add the
   connection with `--add-cloudsql-instances` and point `DATABASE_URL` at it.
-- **Memory:** the ML models load into memory per request via a Python
-  subprocess; 1 GiB is a comfortable floor.
+- **Memory:** each instance keeps one Python worker (`predict.py --serve`)
+  with the models loaded, started when the server boots, so scoring takes
+  milliseconds rather than paying Python and model startup on every request.
+  1 GiB is a comfortable floor.
 - The container pre-trains the fraud models at build time, so the first
   request is fast.
