@@ -32,21 +32,33 @@ const EVENT_META = {
   malware: { label: 'MALWARE', tone: 'orange', advice: 'New sample seen in the wild. Keep antivirus definitions current and do not open unexpected attachments.' }
 };
 
-function StatTile({ label, value, tone = 'cyan', hint }) {
-  return (
-    <div className={`gtm-stat tone-${tone}`} title={hint}>
+function StatTile({ label, value, tone = 'cyan', hint, onClick, active }) {
+  const body = (
+    <>
       <span className="gtm-stat-value">{value}</span>
       <span className="gtm-stat-label">{label}</span>
-    </div>
+    </>
+  );
+  return onClick ? (
+    <button type="button" className={`gtm-stat tone-${tone} is-link ${active ? 'active' : ''}`} title={hint ? `${hint} — click to show these events` : 'Click to show these events'} onClick={onClick}>
+      {body}
+    </button>
+  ) : (
+    <div className={`gtm-stat tone-${tone}`} title={hint}>{body}</div>
   );
 }
 
-function BarList({ items, valueKey, labelKey = 'name', sub }) {
+function BarList({ items, valueKey, labelKey = 'name', sub, onPick, activeName }) {
   const max = items.reduce((m, x) => Math.max(m, x[valueKey]), 0) || 1;
   return (
-    <ol className="gtm-bars">
+    <ol className={`gtm-bars ${onPick ? 'pickable' : ''}`}>
       {items.map((x) => (
-        <li key={x[labelKey]}>
+        <li key={x[labelKey]} className={activeName === x[labelKey] ? 'active' : ''}
+          {...(onPick ? {
+            role: 'button', tabIndex: 0, title: 'Show on the globe',
+            onClick: () => onPick(x[labelKey]),
+            onKeyDown: (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onPick(x[labelKey]); } }
+          } : {})}>
           <div className="gtm-bar-row">
             <span className="gtm-bar-name">{x[labelKey]}</span>
             <span className="gtm-bar-value">{x[valueKey]}</span>
@@ -67,6 +79,12 @@ export default function GlobalThreatMap() {
   const [pulses, setPulses] = useState([]);
   const [now, setNow] = useState(Date.now());
   const [filter, setFilter] = useState('all');
+  const [focus, setFocus] = useState(null); // { kind: 'group' | 'sector', value }
+  const [layers, setLayers] = useState({ arcs: true, spikes: true, labels: true });
+  const [spin, setSpin] = useState(true);
+  const [speed, setSpeed] = useState(0.3);
+  const globeCtl = useRef(null);
+  const streamRef = useRef(null);
   const firstSeen = useRef(new Map()); // event id -> first time this page saw it
   const loadedOnce = useRef(false);
 
@@ -113,7 +131,42 @@ export default function GlobalThreatMap() {
   const t = snap?.totals;
   const country = snap?.countries.find((c) => c.code === selected);
   const liveSources = snap?.sources.filter((s) => s.ok).length ?? 0;
-  const events = (snap?.events || []).filter((e) => filter === 'all' || e.type === filter);
+  const matchesFocus = (e) => !focus
+    || (focus.kind === 'group' && (e.group === focus.value || e.claimedBy === focus.value))
+    || (focus.kind === 'sector' && e.sector === focus.value);
+  // Drill-downs search the full recent-victim list as well as the live mix.
+  const pool = useMemo(() => {
+    if (!snap) return [];
+    const seen = new Set(snap.events.map((e) => e.id));
+    const extra = (snap.victims || []).filter((v) => !seen.has(v.id));
+    return [...snap.events, ...extra].sort((x, y) => Date.parse(y.time) - Date.parse(x.time));
+  }, [snap]);
+  const events = (focus ? pool : snap?.events || []).filter((e) => (filter === 'all' || e.type === filter) && matchesFocus(e)).slice(0, focus ? 80 : undefined);
+  const countryEvents = country ? pool.filter((e) => e.country === country.code).slice(0, 8) : [];
+
+  // Countries to light up on the globe for the current group / sector focus.
+  const highlight = useMemo(() => {
+    if (!focus || !snap) return null;
+    const codes = snap.countries.filter((c) => (focus.kind === 'group'
+      ? c.groups.includes(focus.value)
+      : c.topSectors.some((x) => x.name === focus.value))).map((c) => c.code);
+    for (const e of pool) if (e.country && matchesFocus(e)) codes.push(e.country);
+    return new Set(codes);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus, snap, pool]);
+  const shownArcs = useMemo(() => (snap?.arcs || []).filter((a) => focus?.kind !== 'group' || a.group === focus.value), [snap, focus]);
+
+  const showType = (type) => {
+    setFilter((f) => (f === type ? 'all' : type));
+    streamRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+  const pickFocus = (kind, value) => {
+    setFocus((f) => (f && f.kind === kind && f.value === value ? null : { kind, value }));
+    setFilter('all');
+    setSelected(null);
+  };
+  const flyTo = (code) => { if (code) setSelected(code); };
+  const toggleLayer = (k) => setLayers((l) => ({ ...l, [k]: !l[k] }));
   const isNew = (id) => {
     const seen = firstSeen.current.get(id);
     return seen > 0 && now - seen < NEW_FOR_MS;
@@ -149,16 +202,17 @@ export default function GlobalThreatMap() {
           <HudPanel code="A1" title="Live Totals" variant="bright">
             {!t ? <p className="loading-text">Aggregating feeds<span className="blink">_</span></p> : (
               <div className="gtm-stats">
-                <StatTile tone="red" label="Ransomware victims · 24h" value={fmt(t.ransomwareVictims24h)} hint="Organisations newly claimed on ransomware leak sites" />
-                <StatTile tone="red" label="Victims · 7 days" value={fmt(t.ransomwareVictims7d)} />
-                <StatTile tone="orange" label="Victims · 30 days" value={fmt(t.ransomwareVictims30d)} />
+                <StatTile tone="red" label="Ransomware victims · 24h" onClick={() => showType('ransomware')} active={filter === 'ransomware'} value={fmt(t.ransomwareVictims24h)} hint="Organisations newly claimed on ransomware leak sites" />
+                <StatTile tone="red" label="Victims · 7 days" onClick={() => showType('ransomware')} active={filter === 'ransomware'} value={fmt(t.ransomwareVictims7d)} />
+                <StatTile tone="orange" label="Victims · 30 days" onClick={() => showType('ransomware')} active={filter === 'ransomware'} value={fmt(t.ransomwareVictims30d)} />
                 <StatTile tone="orange" label="Active ransomware groups" value={fmt(t.activeGroups30d)} hint="Groups that posted a victim in the last 30 days" />
-                <StatTile label="Countries hit · 30d" value={fmt(t.countriesHit30d)} />
+                <StatTile label="Countries hit · 30d" value={fmt(t.countriesHit30d)} hint="Reset the globe view"
+                  onClick={() => { setFocus(null); setSelected(null); setFilter('all'); globeCtl.current?.reset(); }} />
                 <StatTile label="Leak-site victims · all time" value={fmt(t.allTimeVictims, true)} hint={`${fmt(t.trackedGroups)} groups tracked by ransomware.live`} />
-                <StatTile tone="amber" label="New exploited CVEs · 30d" value={fmt(t.kevAdded30d)} hint={`${fmt(t.kevTotal)} in CISA's catalogue, ${fmt(t.kevRansomware)} used by ransomware`} />
-                <StatTile tone="violet" label="Records exposed · 30d" value={fmt(t.recordsExposed30d, true)} hint={`${fmt(t.breachesAdded30d)} breaches disclosed in the last 30 days`} />
-                <StatTile tone="red" label="Botnet C2 online" value={fmt(t.c2Online)} hint={`${fmt(t.c2Tracked)} servers on abuse.ch's Feodo blocklist`} />
-                <StatTile tone="orange" label="Malware IOCs · 24h" value={snap.abuseKeyConfigured ? fmt(t.iocs24h) : 'KEY'} hint={snap.abuseKeyConfigured ? `${fmt(t.malwareFamilies24h)} malware families` : 'Needs an abuse.ch key'} />
+                <StatTile tone="amber" label="New exploited CVEs · 30d" onClick={() => showType('exploit')} active={filter === 'exploit'} value={fmt(t.kevAdded30d)} hint={`${fmt(t.kevTotal)} in CISA's catalogue, ${fmt(t.kevRansomware)} used by ransomware`} />
+                <StatTile tone="violet" label="Records exposed · 30d" onClick={() => showType('breach')} active={filter === 'breach'} value={fmt(t.recordsExposed30d, true)} hint={`${fmt(t.breachesAdded30d)} breaches disclosed in the last 30 days`} />
+                <StatTile tone="red" label="Botnet C2 online" onClick={() => showType('botnet')} active={filter === 'botnet'} value={fmt(t.c2Online)} hint={`${fmt(t.c2Tracked)} servers on abuse.ch's Feodo blocklist`} />
+                <StatTile tone="orange" label="Malware IOCs · 24h" onClick={() => showType('malware')} active={filter === 'malware'} value={snap.abuseKeyConfigured ? fmt(t.iocs24h) : 'KEY'} hint={snap.abuseKeyConfigured ? `${fmt(t.malwareFamilies24h)} malware families` : 'Needs an abuse.ch key'} />
               </div>
             )}
           </HudPanel>
@@ -166,12 +220,14 @@ export default function GlobalThreatMap() {
           <HudPanel code="A2" title="Most Active Ransomware Groups" accent="orange" aside={<span className="hud-meta">30 DAYS</span>}>
             {snap ? (
               <BarList items={snap.ransomware.topGroups.slice(0, 8)} valueKey="victims30d"
+                onPick={(g) => pickFocus('group', g)} activeName={focus?.kind === 'group' ? focus.value : null}
                 sub={(g) => `${g.victims7d} this week · ${g.countries} countr${g.countries === 1 ? 'y' : 'ies'} · last ${timeAgo(g.lastSeen, now)}`} />
             ) : <p className="loading-text">Loading<span className="blink">_</span></p>}
           </HudPanel>
 
           <HudPanel code="A3" title="Targeted Sectors" aside={<span className="hud-meta">30 DAYS</span>}>
-            {snap ? <BarList items={snap.ransomware.topSectors} valueKey="count" /> : <p className="loading-text">Loading<span className="blink">_</span></p>}
+            {snap ? <BarList items={snap.ransomware.topSectors} valueKey="count"
+              onPick={(x) => pickFocus('sector', x)} activeName={focus?.kind === 'sector' ? focus.value : null} /> : <p className="loading-text">Loading<span className="blink">_</span></p>}
           </HudPanel>
         </section>
 
@@ -179,7 +235,8 @@ export default function GlobalThreatMap() {
           <div className="gtm-globe-frame">
             <span className="gtm-corner tl" /><span className="gtm-corner tr" /><span className="gtm-corner bl" /><span className="gtm-corner br" />
             {snap ? (
-              <ThreatGlobe countries={snap.countries} arcs={snap.arcs} pulses={allPulses} selected={selected} onSelect={setSelected} />
+              <ThreatGlobe countries={snap.countries} arcs={shownArcs} pulses={allPulses} selected={selected} onSelect={setSelected}
+                highlight={highlight} layers={layers} spin={spin} speed={speed} controlRef={globeCtl} />
             ) : (
               <p className="loading-text gtm-globe-loading">Initialising orbital view<span className="blink">_</span></p>
             )}
@@ -190,6 +247,26 @@ export default function GlobalThreatMap() {
               <span><i className="lg-ring" /> New event</span>
             </div>
             <div className="gtm-hint">Drag to rotate · scroll to zoom · click a country</div>
+            <div className="gtm-toolbar" role="toolbar" aria-label="Globe controls">
+              <button type="button" className={spin ? 'active' : ''} onClick={() => setSpin((v) => !v)} title="Slow auto-rotation">{spin ? '❚❚ SPIN' : '▶ SPIN'}</button>
+              {[['SLOW', 0.15], ['MED', 0.3], ['FAST', 0.9]].map(([l, v]) => (
+                <button key={l} type="button" className={speed === v ? 'active' : ''} onClick={() => { setSpeed(v); setSpin(true); }}>{l}</button>
+              ))}
+              <span className="gtm-toolbar-sep" />
+              <button type="button" onClick={() => globeCtl.current?.zoom(0.75)} title="Zoom in">＋</button>
+              <button type="button" onClick={() => globeCtl.current?.zoom(1.33)} title="Zoom out">－</button>
+              <button type="button" onClick={() => { setSelected(null); globeCtl.current?.reset(); }} title="Reset view">RESET</button>
+              <span className="gtm-toolbar-sep" />
+              {[['arcs', 'ARCS'], ['spikes', 'SPIKES'], ['labels', 'LABELS']].map(([k, l]) => (
+                <button key={k} type="button" className={layers[k] ? 'active' : ''} onClick={() => toggleLayer(k)}>{l}</button>
+              ))}
+            </div>
+            {focus && (
+              <div className="gtm-focus">
+                {focus.kind === 'group' ? 'GROUP' : 'SECTOR'}: <b>{focus.value}</b> · {highlight?.size ?? 0} countries
+                <button type="button" onClick={() => setFocus(null)} aria-label="Clear focus">✕</button>
+              </div>
+            )}
           </div>
 
           {country ? (
@@ -207,6 +284,20 @@ export default function GlobalThreatMap() {
                   <div><h4>Groups active here</h4><p>{country.groups.length ? country.groups.join(' · ') : 'None in the last 30 days'}</p></div>
                   <div><h4>Most targeted sectors</h4><p>{country.topSectors.length ? country.topSectors.map((s) => `${s.name} (${s.count})`).join(' · ') : 'Not reported'}</p></div>
                 </div>
+                {countryEvents.length > 0 && (
+                  <div>
+                    <h4 className="gtm-subhead">Latest events here</h4>
+                    <ul className="gtm-mini-events">
+                      {countryEvents.map((e) => (
+                        <li key={e.id}>
+                          <span className={`gtm-chip tone-${EVENT_META[e.type].tone}`}>{EVENT_META[e.type].label}</span>
+                          {e.url ? <a href={e.url} target="_blank" rel="noopener noreferrer">{e.title}</a> : e.title}
+                          <span className="gtm-event-time">{timeAgo(e.time, now)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             </HudPanel>
           ) : (
@@ -215,6 +306,7 @@ export default function GlobalThreatMap() {
         </section>
 
         <section className="gtm-right">
+          <div ref={streamRef} />
           <HudPanel code="B1" title="Live Event Stream" variant="bright" accent="orange"
             aside={<span className="hud-meta">{events.length} EVENTS</span>}>
             <div className="gtm-filters" role="group" aria-label="Filter events">
@@ -226,12 +318,14 @@ export default function GlobalThreatMap() {
             </div>
             <ol className="gtm-events">
               {!snap && <li className="loading-text">Listening<span className="blink">_</span></li>}
-              {snap && events.length === 0 && <li className="gtm-empty">No events of this type right now.</li>}
+              {snap && events.length === 0 && <li className="gtm-empty">No events match{focus ? ` ${focus.value}` : ''} right now.</li>}
               {events.map((e) => {
                 const meta = EVENT_META[e.type];
                 const where = e.country && snap.countries.find((c) => c.code === e.country);
                 return (
-                  <li key={e.id} className={`gtm-event tone-${meta.tone} ${isNew(e.id) ? 'is-new' : ''}`}>
+                  <li key={e.id} className={`gtm-event tone-${meta.tone} ${isNew(e.id) ? 'is-new' : ''} ${where ? 'is-link' : ''} ${where && where.code === selected ? 'active' : ''}`}
+                    onClick={(ev) => { if (where && !ev.target.closest('a, button')) flyTo(where.code); }}
+                    title={where ? `Click to show ${where.name} on the globe` : undefined}>
                     <div className="gtm-event-top">
                       <span className="gtm-chip">{meta.label}</span>
                       {isNew(e.id) && <span className="gtm-new">NEW</span>}
@@ -242,7 +336,8 @@ export default function GlobalThreatMap() {
                     </div>
                     <div className="gtm-event-detail">
                       {e.detail}
-                      {where && <button type="button" className="gtm-where" onClick={() => setSelected(where.code)}>{where.name}</button>}
+                      {where && <button type="button" className="gtm-where" onClick={() => flyTo(where.code)}>◎ {where.name}</button>}
+                      {e.group && focus?.value !== e.group && <button type="button" className="gtm-where" onClick={() => pickFocus('group', e.group)}>⌖ {e.group}</button>}
                     </div>
                     <div className="gtm-event-advice">{e.action || meta.advice}</div>
                   </li>

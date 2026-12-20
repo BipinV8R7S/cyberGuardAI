@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useImperativeHandle, useMemo, useRef } from 'react';
 import Globe from 'globe.gl';
 import { feature } from 'topojson-client';
 import worldTopo from 'world-atlas/countries-110m.json';
@@ -28,13 +28,24 @@ function heat(victims, max) {
  *   countries: [{ code, ccn3, name, lat, lng, victims30d, ... }]
  *   arcs:      [{ startLat, startLng, endLat, endLng, group }]
  *   pulses:    [{ lat, lng, id }] locations of brand-new events (ring bursts)
+ *   highlight: Set of country codes to emphasise (group / sector focus), or null
+ *   layers:    { arcs, spikes, labels } visibility
+ *   spin, speed: slow auto-rotation on/off and its speed
+ *   controlRef: receives { zoom(factor), reset() }
  */
-export default function ThreatGlobe({ countries, arcs, pulses, selected, onSelect }) {
+const HOME_VIEW = { lat: 25, lng: -30, altitude: 1.9 };
+
+export default function ThreatGlobe({
+  countries, arcs, pulses, selected, onSelect,
+  highlight = null, layers = { arcs: true, spikes: true, labels: true }, spin = true, speed = 0.3, controlRef
+}) {
   const mountRef = useRef(null);
   const globeRef = useRef(null);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
 
+  const spinRef = useRef({ spin, speed, selected });
+  spinRef.current = { spin, speed, selected };
   const byCcn3 = useMemo(() => new Map(countries.filter((c) => c.ccn3).map((c) => [c.ccn3, c])), [countries]);
   const maxVictims = useMemo(() => countries.reduce((m, c) => Math.max(m, c.victims30d), 0), [countries]);
 
@@ -83,16 +94,23 @@ export default function ThreatGlobe({ countries, arcs, pulses, selected, onSelec
 
     const controls = globe.controls();
     controls.autoRotate = true;
-    controls.autoRotateSpeed = 0.35;
+    controls.autoRotateSpeed = 0.3;
     controls.enableDamping = true;
+    controls.minDistance = 130;
+    controls.maxDistance = 700;
     let resume;
+    // Dragging pauses the slow spin; it picks up again 8 s after the user lets go
+    // (unless spin is switched off or a country report is open).
     const pause = () => {
       controls.autoRotate = false;
       clearTimeout(resume);
-      resume = setTimeout(() => { controls.autoRotate = true; }, 12_000);
+      resume = setTimeout(() => {
+        const st = spinRef.current;
+        controls.autoRotate = st.spin && !st.selected;
+      }, 8_000);
     };
     controls.addEventListener('start', pause);
-    globe.pointOfView({ lat: 30, lng: -40, altitude: 1.9 });
+    globe.pointOfView(HOME_VIEW);
 
     const resize = () => globe.width(el.clientWidth).height(el.clientHeight);
     const observer = new ResizeObserver(resize);
@@ -119,6 +137,7 @@ export default function ThreatGlobe({ countries, arcs, pulses, selected, onSelec
       .hexPolygonColor((f) => {
         const c = byCcn3.get(f.id);
         if (selected && c && c.code === selected) return '#ffe066';
+        if (highlight) return c && highlight.has(c.code) ? '#ff3b4e' : 'rgba(70, 140, 255, 0.16)';
         return heat(c?.victims30d, maxVictims);
       })
       .hexPolygonLabel((f) => {
@@ -132,26 +151,46 @@ export default function ThreatGlobe({ countries, arcs, pulses, selected, onSelec
         const c = byCcn3.get(f.id);
         if (c) onSelectRef.current?.(c.code);
       });
-  }, [byCcn3, maxVictims, selected]);
+  }, [byCcn3, maxVictims, selected, highlight]);
 
   // Hotspot spikes, labels for the most-hit countries, arcs and pulses.
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe) return;
-    const hot = countries.filter((c) => c.victims30d > 0);
+    const hot = countries.filter((c) => c.victims30d > 0 && (!highlight || highlight.has(c.code)));
     globe
-      .pointsData(hot.map((c) => ({ ...c, alt: 0.01 + 0.18 * (Math.log1p(c.victims30d) / Math.log1p(Math.max(maxVictims, 1))) })))
+      .pointsData(!layers.spikes ? [] : hot.map((c) => ({ ...c, alt: 0.01 + 0.18 * (Math.log1p(c.victims30d) / Math.log1p(Math.max(maxVictims, 1))) })))
       .pointLabel((c) => `<div class="globe-tip"><b>${esc(c.name)}</b><br/>${c.victims30d} victims (30d)</div>`)
       .onPointClick((c) => onSelectRef.current?.(c.code))
-      .labelsData(hot.slice(0, 12))
+      .labelsData(layers.labels ? hot.slice(0, 12) : [])
       .labelLat((c) => c.lat)
       .labelLng((c) => c.lng)
       .labelText((c) => c.name.toUpperCase())
       .onLabelClick((c) => onSelectRef.current?.(c.code))
-      .arcsData(arcs)
+      .arcsData(layers.arcs ? arcs : [])
       .arcColor(() => ['rgba(255, 70, 90, 0.15)', 'rgba(255, 90, 60, 0.95)'])
       .arcLabel((a) => `<div class="globe-tip">Same group (${esc(a.group)}): ${esc(a.from)} → ${esc(a.to)}</div>`);
-  }, [countries, arcs, maxVictims]);
+  }, [countries, arcs, maxVictims, highlight, layers]);
+
+  // Slow spin: on unless switched off or a country is being inspected.
+  useEffect(() => {
+    const controls = globeRef.current?.controls();
+    if (!controls) return;
+    controls.autoRotateSpeed = speed;
+    controls.autoRotate = spin && !selected;
+  }, [spin, speed, selected]);
+
+  useImperativeHandle(controlRef, () => ({
+    zoom(factor) {
+      const g = globeRef.current;
+      if (!g) return;
+      const pov = g.pointOfView();
+      g.pointOfView({ ...pov, altitude: Math.min(4.5, Math.max(0.35, pov.altitude * factor)) }, 500);
+    },
+    reset() {
+      globeRef.current?.pointOfView(HOME_VIEW, 1000);
+    }
+  }), []);
 
   useEffect(() => {
     globeRef.current?.ringsData(pulses);

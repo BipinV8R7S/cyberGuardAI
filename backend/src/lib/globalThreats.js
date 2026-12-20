@@ -174,7 +174,7 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
       events.push({
         id: `rw:${v.group}:${v.victim}`, type: 'ransomware', time: iso(v.time),
         title: v.victim, detail: `Claimed by ${v.group}${v.sector ? ` · ${v.sector}` : ''}`,
-        country: v.country?.code || null, url: v.url
+        country: v.country?.code || null, url: v.url, group: v.group, sector: v.sector || null
       });
     }
   }
@@ -347,6 +347,15 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
     countries: countriesOut,
     arcs: arcs.slice(0, 90),
     events: balanced,
+    // Newest leak-site victims (30 days) so the page can drill into one group, sector or country.
+    victims: [...victims]
+      .sort((x, y) => (y.time ?? 0) - (x.time ?? 0))
+      .slice(0, 500)
+      .map((v) => ({
+        id: `rw:${v.group}:${v.victim}`, type: 'ransomware', time: iso(v.time), title: v.victim,
+        detail: `Claimed by ${v.group}${v.sector ? ` · ${v.sector}` : ''}`,
+        country: v.country?.code || null, url: v.url, group: v.group, sector: v.sector || null
+      })),
     ransomware: {
       topGroups: [...groups.values()]
         .sort((a, b) => b.victims30d - a.victims30d)

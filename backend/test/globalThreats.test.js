@@ -230,3 +230,11 @@ test('serves the snapshot and OSINT directory over the API', async () => {
     await api.close();
   }
 });
+
+test('lists recent victims newest first with group, sector and country for drill-down', () => {
+  const s = buildSnapshot(FEEDS, NOW);
+  assert.ok(s.victims.length > 0);
+  for (let i = 1; i < s.victims.length; i++) assert.ok(Date.parse(s.victims[i - 1].time) >= Date.parse(s.victims[i].time));
+  const v = s.victims.find((x) => x.group === 'qilin');
+  assert.ok(v && v.type === 'ransomware' && 'sector' in v && 'country' in v);
+});
