@@ -56,9 +56,16 @@ const app = createApp({
   staticDir: haveStatic ? staticDir : null
 });
 
-// Load the fraud models now so the first scoring request doesn't pay for it.
+// Load the fraud models before accepting traffic, so the first scoring request
+// doesn't pay for it. On Cloud Run this also matters for CPU: startup gets a CPU
+// boost, while an idle instance is throttled until a request arrives, so loading
+// after listen() would crawl until the first request. A failed or slow start is
+// not fatal; the worker is retried on first use.
 const fraudWorker = getFraudWorker();
-fraudWorker.warm();
+const warmStart = Date.now();
+if (await fraudWorker.warmUp(Number(process.env.FRAUD_WARMUP_TIMEOUT_MS) || 60_000)) {
+  console.log(`Fraud models loaded in ${Date.now() - warmStart} ms`);
+}
 
 const server = app.listen(port, host, () => {
   console.log(`CyberGuard AI backend listening on http://${host}:${port}`);

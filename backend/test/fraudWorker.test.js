@@ -55,3 +55,16 @@ test('reports a missing Python interpreter', async () => {
   const worker = makeWorker({ python: 'definitely-not-python' });
   await assert.rejects(worker.score({ amount: 1 }), (err) => err.status === 503 && /cannot start/.test(err.message));
 });
+
+test('warmUp waits for the worker and the next score reuses it', async () => {
+  const worker = makeWorker();
+  assert.equal(await worker.warmUp(10_000), true);
+  const first = await worker.score({ amount: 1 });
+  const second = await worker.score({ amount: 2 });
+  assert.equal(first.pid, second.pid);
+});
+
+test('warmUp reports failure without throwing', async () => {
+  const worker = makeWorker({ python: 'definitely-not-python' });
+  assert.equal(await worker.warmUp(10_000), false);
+});

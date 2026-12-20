@@ -39,6 +39,25 @@ export class FraudWorker {
     this.#ensureStarted().catch((err) => console.error('[fraud] worker warm-up failed:', err.message));
   }
 
+  /**
+   * Starts the worker and waits until the models are loaded, for at most
+   * timeoutMs. Resolves true when ready, false on failure or timeout (the
+   * worker keeps starting in the background and is retried on first use).
+   */
+  async warmUp(timeoutMs = 60_000) {
+    let timer;
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs); });
+    const started = this.#ensureStarted().then(() => true, (err) => {
+      console.error('[fraud] worker warm-up failed:', err.message);
+      return false;
+    });
+    try {
+      return await Promise.race([started, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async score(transaction) {
     await this.#ensureStarted();
     const child = this.child;
