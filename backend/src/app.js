@@ -12,6 +12,7 @@ import { createThreatIntelRouter } from './routes/threatIntel.js';
 import { createFraudRouter } from './routes/fraud.js';
 import { createForensicsRouter } from './routes/forensics.js';
 import { createGlobalRouter } from './routes/global.js';
+import { createMeRouter } from './routes/me.js';
 import { createGlobalThreats } from './lib/globalThreats.js';
 import { createOsintDirectory } from './lib/osint.js';
 
@@ -32,14 +33,17 @@ export function createApp({
   fraudScore,
   staticDir = null,
   globalThreats = createGlobalThreats(),
-  osint = createOsintDirectory()
+  osint = createOsintDirectory(),
+  checksFetch = fetch,
+  abuseKey
 } = {}) {
   const app = express();
 
   app.disable('x-powered-by');
   app.use(compression());
   app.use(cors());
-  app.use(express.json({ limit: '32kb' }));
+  // Large enough for a pasted raw email or device log (checked again per route).
+  app.use(express.json({ limit: '512kb' }));
 
   // Health check — used by CI and container/orchestrator probes.
   app.get(['/api/health', '/healthz'], (req, res) => {
@@ -51,6 +55,7 @@ export function createApp({
   app.use('/api/fraud', createFraudRouter(fraudScore ? { score: fraudScore } : {}));
   app.use('/api/forensics', createForensicsRouter());
   app.use('/api', createGlobalRouter({ globalThreats, osint }));
+  app.use('/api/me', createMeRouter({ store, globalThreats, fetchFn: checksFetch, abuseKey }));
 
   // Unknown API routes get JSON 404 (before the SPA fallback below).
   app.use('/api', (req, res) => {

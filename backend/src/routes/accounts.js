@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import { hashPassword, verifyPassword, hashToken, randomToken, passwordProblem } from '../lib/passwords.js';
 import { generateSecret, verifyTotp, otpauthUrl } from '../lib/totp.js';
 import { normalizeEmail, HttpError, asyncRoute } from '../lib/validation.js';
+import { issueSession, requireAuth, revokeSession, publicSession } from '../lib/sessions.js';
 
 const RESET_TTL_MS = 15 * 60 * 1000;
 const MAX_FAILED_LOGINS = 5;
@@ -35,11 +36,16 @@ export function createAccountsRouter({ store, mailer, exposeDevTokens = false })
     return email;
   };
 
-  const requireUser = async (value) => {
-    const email = requireEmail(value);
-    const user = await store.getUser(email);
-    if (!user) throw new HttpError(404, 'No account exists for that email');
-    return user;
+  const auth = requireAuth(store);
+
+  // Account actions act on the signed-in user. An email in the request, if sent,
+  // must be that user's: one account can no longer lock or change another.
+  const selfOnly = (req) => {
+    const asked = req.body?.email ?? req.query?.email;
+    if (asked !== undefined && normalizeEmail(asked) !== req.user.email) {
+      throw new HttpError(403, 'You can only manage your own account');
+    }
+    return req.user;
   };
 
   // Create an account.
@@ -55,9 +61,32 @@ export function createAccountsRouter({ store, mailer, exposeDevTokens = false })
   }));
 
   // Account status for the console.
-  router.get('/status', asyncRoute(async (req, res) => {
-    const user = await requireUser(req.query.email);
-    res.json({ account: publicStatus(user) });
+  router.get('/status', auth, asyncRoute(async (req, res) => {
+    res.json({ account: publicStatus(selfOnly(req)) });
+  }));
+
+  // The signed-in user, with their active sessions.
+  router.get('/me', auth, asyncRoute(async (req, res) => {
+    const now = Date.now();
+    res.json({
+      account: publicStatus(req.user),
+      sessions: (req.user.sessions || []).filter((s) => s.expiresAt > now).map((s) => publicSession(s, req.authSession.id))
+    });
+  }));
+
+  router.post('/logout', auth, asyncRoute(async (req, res) => {
+    await revokeSession(store, req.user.email, req.authSession.id);
+    await store.addActivity(req.user.email, 'logout', req.ip);
+    res.json({ status: 'ok' });
+  }));
+
+  // Sign out everywhere except this device.
+  router.post('/logout-others', auth, asyncRoute(async (req, res) => {
+    await store.updateUser(req.user.email, (u) => {
+      u.sessions = (u.sessions || []).filter((s) => s.id === req.authSession.id);
+    });
+    await store.addActivity(req.user.email, 'signed_out_other_sessions', req.ip);
+    res.json({ status: 'ok' });
   }));
 
   // Sign in: checks lock, password and (if enabled) a TOTP code.
@@ -100,8 +129,15 @@ export function createAccountsRouter({ store, mailer, exposeDevTokens = false })
     }
 
     await store.updateUser(email, (u) => { u.failedLogins = 0; });
+    const { token, session } = await issueSession(store, email, { ip: req.ip, userAgent: req.get('user-agent') });
     await store.addActivity(email, 'login', req.ip);
-    res.json({ status: 'ok', message: `Signed in as ${email}` });
+    res.json({
+      status: 'ok',
+      message: `Signed in as ${email}`,
+      token,
+      expiresAt: new Date(session.expiresAt).toISOString(),
+      account: publicStatus(await store.getUser(email))
+    });
   }));
 
   // Step 1 of reset: always answers the same way so it can't be used to discover accounts.
@@ -143,14 +179,15 @@ export function createAccountsRouter({ store, mailer, exposeDevTokens = false })
       u.passwordHash = passwordHash;
       u.reset = null;
       u.failedLogins = 0;
+      u.sessions = []; // a password reset signs out every device
     });
     await store.addActivity(email, 'password_reset', req.ip);
     res.json({ status: 'ok', message: 'Password updated' });
   }));
 
   // MFA step 1: create a secret and QR code for an authenticator app.
-  router.post('/mfa/setup', asyncRoute(async (req, res) => {
-    const user = await requireUser(req.body?.email);
+  router.post('/mfa/setup', auth, asyncRoute(async (req, res) => {
+    const user = selfOnly(req);
     if (user.mfa.enabled) throw new HttpError(409, 'MFA is already enabled');
 
     const secret = generateSecret();
@@ -160,8 +197,8 @@ export function createAccountsRouter({ store, mailer, exposeDevTokens = false })
   }));
 
   // MFA step 2: confirm a code from the app, which turns MFA on.
-  router.post('/mfa/verify', asyncRoute(async (req, res) => {
-    const user = await requireUser(req.body?.email);
+  router.post('/mfa/verify', auth, asyncRoute(async (req, res) => {
+    const user = selfOnly(req);
     if (!user.mfa.pendingSecret) throw new HttpError(400, 'Start MFA setup first');
     if (!verifyTotp(user.mfa.pendingSecret, req.body?.code)) throw new HttpError(400, 'Invalid code');
 
@@ -173,8 +210,8 @@ export function createAccountsRouter({ store, mailer, exposeDevTokens = false })
   }));
 
   // Turning MFA off needs a valid current code.
-  router.post('/mfa/disable', asyncRoute(async (req, res) => {
-    const user = await requireUser(req.body?.email);
+  router.post('/mfa/disable', auth, asyncRoute(async (req, res) => {
+    const user = selfOnly(req);
     if (!user.mfa.enabled) throw new HttpError(400, 'MFA is not enabled');
     if (!verifyTotp(user.mfa.secret, req.body?.code)) throw new HttpError(400, 'Invalid code');
 
@@ -185,14 +222,14 @@ export function createAccountsRouter({ store, mailer, exposeDevTokens = false })
     res.json({ status: 'ok', mfaEnabled: false });
   }));
 
-  router.get('/recent-activity', asyncRoute(async (req, res) => {
-    const user = await requireUser(req.query.email);
+  router.get('/recent-activity', auth, asyncRoute(async (req, res) => {
+    const user = selfOnly(req);
     res.json({ recentActivity: user.activity.slice(0, 20) });
   }));
 
   // Temporary lock: expires on its own after `minutes`.
-  router.post('/lock', asyncRoute(async (req, res) => {
-    const user = await requireUser(req.body?.email);
+  router.post('/lock', auth, asyncRoute(async (req, res) => {
+    const user = selfOnly(req);
     const lock = req.body?.lock === true;
     let lockedUntil = null;
 

@@ -16,10 +16,12 @@ export async function startServer(options = {}) {
   });
   const base = `http://127.0.0.1:${server.address().port}`;
 
-  const call = async (method, path, body) => {
+  const call = async (method, path, body, token) => {
+    const headers = body ? { 'Content-Type': 'application/json' } : {};
+    if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch(base + path, {
       method,
-      headers: body ? { 'Content-Type': 'application/json' } : {},
+      headers,
       body: body ? JSON.stringify(body) : undefined
     });
     return { status: res.status, body: await res.json() };
@@ -29,8 +31,19 @@ export async function startServer(options = {}) {
     store,
     sent,
     base,
-    get: (path) => call('GET', path),
-    post: (path, body = {}) => call('POST', path, body),
+    get: (path, token) => call('GET', path, undefined, token),
+    post: (path, body = {}, token) => call('POST', path, body, token),
+    /** Signs in and returns a client whose calls carry the session token. */
+    async signIn(email, password = DEMO_PASSWORD, code) {
+      const res = await call('POST', '/api/accounts/login', { email, password, code });
+      if (res.status !== 200) throw new Error(`sign-in failed: ${res.status} ${res.body.error}`);
+      const { token } = res.body;
+      return {
+        token,
+        get: (path) => call('GET', path, undefined, token),
+        post: (path, body = {}) => call('POST', path, body, token)
+      };
+    },
     close: () => new Promise((resolve) => server.close(resolve))
   };
 }
