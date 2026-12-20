@@ -195,6 +195,12 @@ export default function GlobalThreatMap() {
         </div>
       </header>
 
+      {snap && !snap.ransomwareKeyConfigured && snap.sources.some((x) => x.id === 'ransomware' && !x.ok && !x.stale) && (
+        <div className="alert-banner" role="status">
+          The ransomware.live feed is refusing this server ({snap.sources.find((x) => x.id === 'ransomware').error || 'no reply'}), so ransomware
+          hotspots are missing. The server admin can fix this by setting a free ransomware.live API key (RANSOMWARE_LIVE_API_KEY).
+        </div>
+      )}
       {error && <div className="alert-banner" role="alert">Could not refresh live data ({error}). Showing the last data received; retrying every 30 seconds.</div>}
 
       <main className="gtm-grid">

@@ -68,18 +68,46 @@ function monthPaths(now) {
   return [prev, cur].map(([y, m]) => `${y}/${String(m).padStart(2, '0')}`);
 }
 
-export function createGlobalThreats({ fetchFn = fetch, now = () => Date.now(), abuseKey = process.env.ABUSECH_AUTH_KEY } = {}) {
+/** Pull the record list out of an API reply that may be a bare array or wrap it. */
+export function listOf(reply) {
+  if (Array.isArray(reply)) return reply;
+  if (reply && typeof reply === 'object') {
+    for (const k of ['victims', 'data', 'results', 'items', 'press']) if (Array.isArray(reply[k])) return reply[k];
+  }
+  return [];
+}
+
+export function createGlobalThreats({
+  fetchFn = fetch, now = () => Date.now(),
+  abuseKey = process.env.ABUSECH_AUTH_KEY,
+  ransomwareKey = process.env.RANSOMWARE_LIVE_API_KEY
+} = {}) {
   const get = (url, init = {}) => fetchJson(fetchFn, url, { ...init, headers: { 'User-Agent': USER_AGENT, ...init.headers } });
   const abuseHeaders = abuseKey ? { 'Auth-Key': abuseKey } : null;
   const opts = (ttlMs) => ({ ttlMs, now });
 
+  // ransomware.live: the free keyed API (api-pro) when a key is set, else the public API.
+  // The public API refuses some cloud hosts (it answers 404 from Cloud Run).
+  const pro = ransomwareKey ? { headers: { 'X-API-KEY': ransomwareKey } } : null;
+  const rl = pro
+    ? {
+      month: (p) => { const [y, m] = p.split('/'); return get(`https://api-pro.ransomware.live/victims/?year=${y}&month=${m}`, pro); },
+      attacks: () => get('https://api-pro.ransomware.live/press/recent', pro),
+      totals: async () => { const r = await get('https://api-pro.ransomware.live/stats', pro); return r?.stats || r; }
+    }
+    : {
+      month: (p) => get(`https://api.ransomware.live/v2/victims/${p}`),
+      attacks: () => get('https://api.ransomware.live/v2/recentcyberattacks'),
+      totals: () => get('https://api.ransomware.live/v2/info')
+    };
+
   const sources = {
     ransomware: new CachedSource(async () => {
-      const months = await Promise.all(monthPaths(now()).map((p) => get(`https://api.ransomware.live/v2/victims/${p}`)));
-      return months.flat().filter((v) => v && typeof v === 'object');
+      const months = await Promise.all(monthPaths(now()).map((p) => rl.month(p)));
+      return months.flatMap(listOf).filter((v) => v && typeof v === 'object');
     }, opts(2 * 60 * 1000)),
-    attacks: new CachedSource(() => get('https://api.ransomware.live/v2/recentcyberattacks'), opts(10 * 60 * 1000)),
-    ransomwareTotals: new CachedSource(() => get('https://api.ransomware.live/v2/info'), opts(30 * 60 * 1000)),
+    attacks: new CachedSource(async () => listOf(await rl.attacks()), opts(10 * 60 * 1000)),
+    ransomwareTotals: new CachedSource(() => rl.totals(), opts(30 * 60 * 1000)),
     kev: new CachedSource(
       () => get('https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json', { timeoutMs: 40_000 }),
       opts(6 * HOUR)),
@@ -114,7 +142,8 @@ export function createGlobalThreats({ fetchFn = fetch, now = () => Date.now(), a
     const data = Object.fromEntries(ids.map((id, i) => [id, values[i]]));
     return buildSnapshot(data, now(), {
       sources: ids.map((id) => ({ id, ...SOURCE_INFO[id], ...sources[id].status() })),
-      abuseKeyConfigured: Boolean(abuseHeaders)
+      abuseKeyConfigured: Boolean(abuseHeaders),
+      ransomwareKeyConfigured: Boolean(pro)
     });
   }
 
@@ -127,7 +156,7 @@ export function createGlobalThreats({ fetchFn = fetch, now = () => Date.now(), a
 }
 
 /** Pure: turns raw feed data into the page model. Exported for tests. */
-export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = false } = {}) {
+export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = false, ransomwareKeyConfigured = false } = {}) {
   const within = (t, ms) => t != null && t <= nowMs + HOUR && nowMs - t <= ms;
   const byCountry = new Map();
   const countryEntry = (c) => {
@@ -319,6 +348,7 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
     generatedAt: iso(nowMs),
     sources,
     abuseKeyConfigured,
+    ransomwareKeyConfigured,
     totals: {
       ransomwareVictims24h: victims.filter((v) => within(v.time, DAY)).length,
       ransomwareVictims7d: victims.filter((v) => within(v.time, 7 * DAY)).length,
