@@ -149,6 +149,24 @@ function placeLabels(countries, selected, byCode, divisions = null) {
   }));
 }
 
+/**
+ * Returns `items` with each one swapped for the object handed out last time under the
+ * same key, so globe.gl sees unchanged items as the same objects and leaves them alone.
+ */
+function stableList(cache, items, keyOf) {
+  const next = new Map();
+  const out = items.map((it) => {
+    const k = keyOf(it);
+    const prev = cache.get(k);
+    const keep = prev && !next.has(k) ? prev : it;
+    next.set(k, keep);
+    return keep;
+  });
+  cache.clear();
+  next.forEach((v, k) => cache.set(k, v));
+  return out;
+}
+
 /** Rough width of a country in degrees, from the area of its main landmass. */
 function countrySpan(label) {
   return label ? Math.max(2, (Math.sqrt(label.area) * 180) / Math.PI) : 20;
@@ -197,6 +215,10 @@ export default function ThreatGlobe({
   highlight = null, layers = { ransomware: true, web: true, ddos: true, outages: true, spikes: true, labels: true }, spin = true, speed = 0.3, controlRef, onContextLost
 }) {
   const mountRef = useRef(null);
+  // globe.gl matches data to 3D objects by identity: handing it fresh objects on every
+  // refresh rebuilds every text label and spike, which stalls the spin. Unchanged items
+  // keep their previous object so only real changes are rebuilt.
+  const reuse = useRef({ labels: new Map(), points: new Map() });
   const globeRef = useRef(null);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
@@ -273,17 +295,36 @@ export default function ThreatGlobe({
     controls.minDistance = 130;
     controls.maxDistance = 700;
     let resume;
-    // Dragging pauses the slow spin; it picks up again 8 s after the user lets go
-    // (unless spin is switched off or a country report is open).
+    let ramp;
+    // Only dragging pauses the slow spin (not the mouse wheel or a page scroll over the
+    // globe). It picks up 3 s after the user lets go and eases back to speed, so the globe
+    // never sits frozen and then jumps (unless spin is off or a country is selected).
+    const easeIn = () => {
+      cancelAnimationFrame(ramp);
+      const st = spinRef.current;
+      if (!st.spin || st.selected) return;
+      const target = -st.speed;
+      const t0 = performance.now();
+      controls.autoRotateSpeed = 0;
+      controls.autoRotate = true;
+      const step = (t) => {
+        const k = Math.min(1, (t - t0) / 1500);
+        controls.autoRotateSpeed = target * k * k * (3 - 2 * k);
+        if (k < 1) ramp = requestAnimationFrame(step);
+      };
+      ramp = requestAnimationFrame(step);
+    };
     const pause = () => {
+      cancelAnimationFrame(ramp);
       controls.autoRotate = false;
       clearTimeout(resume);
-      resume = setTimeout(() => {
-        const st = spinRef.current;
-        controls.autoRotate = st.spin && !st.selected;
-      }, 8_000);
     };
-    controls.addEventListener('start', pause);
+    const release = () => {
+      clearTimeout(resume);
+      if (!controls.autoRotate) resume = setTimeout(easeIn, 3_000);
+    };
+    el.addEventListener('pointerdown', pause);
+    window.addEventListener('pointerup', release);
     globe.pointOfView(HOME_VIEW);
 
     // Cap the render resolution: a full 3x retina canvas costs a lot of GPU memory for no visible gain.
@@ -306,10 +347,12 @@ export default function ThreatGlobe({
     globeRef.current = globe;
     return () => {
       clearTimeout(resume);
+      cancelAnimationFrame(ramp);
+      el.removeEventListener('pointerdown', pause);
+      window.removeEventListener('pointerup', release);
       observer.disconnect();
       canvas.removeEventListener('webglcontextlost', onLost);
       document.removeEventListener('visibilitychange', onVisibility);
-      controls.removeEventListener('start', pause);
       globe._destructor?.();
       // Free the GL context now rather than waiting for garbage collection.
       try { renderer.dispose(); renderer.forceContextLoss?.(); } catch { /* already gone */ }
@@ -357,12 +400,12 @@ export default function ThreatGlobe({
     const maxSpike = spikes.reduce((m, p) => Math.max(m, p.victims), 1);
     globe
       // Zoomed in on a small country, spikes shrink with it so they don't swamp the map.
-      .pointsData(!layers.spikes ? [] : spikes.map((p) => {
+      .pointsData(!layers.spikes ? [] : stableList(reuse.current.points, spikes.map((p) => {
         const local = selected && p.code === selected;
         const scale = local ? Math.max(0.15, Math.min(1, selectedSpan / 25)) : 1;
         const h = Math.log1p(p.victims) / Math.log1p(maxSpike);
         return { ...p, alt: (0.01 + 0.18 * h) * scale * (p.located || !local ? 1 : 0.6), r: (p.located ? 0.28 : 0.36) * Math.max(0.3, scale) };
-      }))
+      }), (p) => `${p.code}|${p.lat}|${p.lng}|${p.victims}|${p.located}|${p.alt.toFixed(4)}|${p.r.toFixed(4)}|${p.title}`))
       .pointColor((p) => (selected && p.code !== selected ? FADED : p.located ? '#ff3b4e' : selected ? 'rgba(255, 138, 92, 0.55)' : '#ff8a5c'))
       .pointRadius((p) => p.r)
       .pointLabel((p) => `<div class="globe-tip"><b>${esc(p.title)}</b><br/>${p.victims} ransomware victim${p.victims === 1 ? '' : 's'} (30d)${p.located ? '' : '<br/><i>The feed gives only the country</i>'}</div>`)
@@ -374,7 +417,7 @@ export default function ThreatGlobe({
         const cap = Math.max(0.3, selectedSpan * 0.05);
         const names = countryLabels(byCcn3, hot.slice(0, 12), selected && places.length ? selected : null)
           .map((l) => (selected && l.code !== selected ? { ...l, size: Math.min(l.size, cap) } : l));
-        return [...names, ...places];
+        return stableList(reuse.current.labels, [...names, ...places], (l) => `${l.kind || ''}|${l.code}|${l.text}|${l.lat}|${l.lng}|${l.size}|${l.dot ?? ''}|${l.hot}|${l.place}|${l.title || ''}`);
       })() : [])
       .labelLat((l) => l.lat)
       .labelLng((l) => l.lng)
