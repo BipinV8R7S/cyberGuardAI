@@ -17,3 +17,6 @@ ccr-ca.crt
 
 # Local runtime data store
 backend/data/
+
+# Local screenshots taken while checking the site
+screenshots/
