@@ -79,6 +79,25 @@ const shortName = (n) => n
   .replace(/^Dem\. Rep\. Congo$/, 'DR Congo')
   .replace(/^Bosnia and Herz\.$/, 'Bosnia & Herz.');
 
+/**
+ * Names of the states, provinces and cities where victims are: all of them for the
+ * selected country, otherwise the busiest places worldwide.
+ */
+function placeLabels(countries, selected) {
+  const all = [];
+  for (const c of countries) {
+    if (selected && c.code !== selected) continue;
+    for (const p of c.places || []) all.push({ ...p, code: c.code, country: c.name });
+  }
+  all.sort((a, b) => b.victims30d - a.victims30d);
+  return all.slice(0, selected ? 40 : 15).map((p) => ({
+    lat: p.lat, lng: p.lng, code: p.code, place: true, hot: false,
+    text: `${(p.city || p.region || p.label).toUpperCase()} · ${p.victims30d}`,
+    size: selected ? 0.62 : 0.5,
+    title: `${p.label}, ${p.country}`
+  }));
+}
+
 /** Labels for all countries; the most-hit countries get bigger, brighter labels. */
 function countryLabels(byCcn3, hotList) {
   const hot = new Set(hotList.map((c) => c.code));
@@ -277,13 +296,14 @@ export default function ThreatGlobe({
       .pointLabel((p) => `<div class="globe-tip"><b>${esc(p.title)}</b><br/>${p.victims} ransomware victim${p.victims === 1 ? '' : 's'} (30d)${p.located ? '' : '<br/><i>The feed gives only the country</i>'}</div>`)
       .onPointClick((c) => onSelectRef.current?.(c.code))
       // Every country is named; the most-hit ones larger and brighter.
-      .labelsData(layers.labels ? countryLabels(byCcn3, hot.slice(0, 12)) : [])
+      .labelsData(layers.labels ? [...countryLabels(byCcn3, hot.slice(0, 12)), ...placeLabels(hot, selected)] : [])
       .labelLat((l) => l.lat)
       .labelLng((l) => l.lng)
       .labelText((l) => l.text)
       .labelSize((l) => l.size)
-      .labelDotRadius((l) => (l.hot ? 0.45 : 0.12))
-      .labelColor((l) => (selected && l.code !== selected ? 'rgba(150, 180, 230, 0.22)'
+      .labelDotRadius((l) => (l.hot ? 0.45 : l.place ? 0.2 : 0.12))
+      .labelLabel((l) => (l.place ? `<div class="globe-tip"><b>${esc(l.title)}</b><br/>${esc(l.text.split(' · ')[1])} ransomware victims (30d)</div>` : ''))
+      .labelColor((l) => (l.place ? '#ffd27a' : selected && l.code !== selected ? 'rgba(150, 180, 230, 0.22)'
         : l.hot || l.code === selected ? 'rgba(240, 248, 255, 0.95)' : 'rgba(170, 205, 255, 0.62)'))
       .onLabelClick((l) => l.code && onSelectRef.current?.(l.code))
       // Only real attacks are drawn: every arc comes from a feed record, none are decorative.

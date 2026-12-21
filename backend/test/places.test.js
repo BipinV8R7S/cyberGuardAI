@@ -51,3 +51,8 @@ test('snapshot places victims, arc ends and country breakdowns inside the countr
   assert.equal(s.victims.find((v) => v.title === 'Bravo').place.label, 'Ohio');
   assert.equal(s.victims.find((v) => v.title === 'Charlie').place, null);
 });
+
+test('the country\'s own name is not a place inside it', () => {
+  assert.equal(findPlace('GB', 'A United Kingdom law firm'), null);
+  assert.equal(findPlace('US', 'A Georgia-based clinic').label, 'Georgia');
+});

@@ -543,3 +543,12 @@ button.gtm-stat { font: inherit; color: inherit; text-align: left; border-top: 0
 .lg-arc.web { background: repeating-linear-gradient(90deg, #ffaa32 0 6px, transparent 6px 8px) !important; }
 @media (prefers-reduced-motion: reduce) { .blink, .pulse-dot { animation: none !important; } }
 .globe-outage.is-faded { opacity: 0.12; animation: none; box-shadow: none; }
+
+/* ---------- Side panels following the selected country ---------- */
+
+.gtm-country-chip { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 3px 4px 3px 10px; font-family: var(--font-mono); font-size: 0.74rem; letter-spacing: 0.05em; color: #ffe066; border: 1px solid rgba(255, 224, 102, 0.45); background: rgba(255, 224, 102, 0.07); }
+.gtm-country-chip b { color: #fff3b0; }
+.gtm-country-chip button { margin-left: auto; min-height: 24px; padding: 0 8px; font-family: var(--font-mono); font-size: 0.7rem; color: #ffe066; background: transparent; border: 1px solid rgba(255, 224, 102, 0.5); cursor: pointer; }
+.gtm-country-chip button:hover { background: rgba(255, 224, 102, 0.15); }
+.gtm-bars > li.is-faded { opacity: 0.28; }
+.gtm-bars > li.is-match .gtm-bar-name { color: #ffe066; }
