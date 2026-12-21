@@ -134,6 +134,14 @@ export default function GlobalThreatMap() {
   const [layers, setLayers] = useState({ ransomware: true, web: true, ddos: true, outages: true, spikes: true, labels: true });
   const [outageView, setOutageView] = useState('mobile'); // 'mobile' | 'all'
   const [focusPlace, setFocusPlace] = useState(null); // { country, lat, lng, label, key }
+  // Real states / provinces / nations of the selected country (Natural Earth), loaded on demand.
+  const [divisions, setDivisions] = useState(null);
+  useEffect(() => {
+    if (!selected) return undefined;
+    let live = true;
+    get(`/api/global/divisions/${selected}`).then((d) => { if (live) setDivisions(d); }).catch(() => {});
+    return () => { live = false; };
+  }, [selected]);
   const [spin, setSpin] = useState(!REDUCED_MOTION);
   const [announcement, setAnnouncement] = useState(''); // read out by screen readers
   const [speed, setSpeed] = useState(0.3);
@@ -389,7 +397,7 @@ export default function GlobalThreatMap() {
             {snap ? (
               <ThreatGlobe countries={snap.countries} arcs={shownArcs} outages={outages}
                 onOutage={(o) => o.country && flyTo(o.country, o.lat != null ? o : null)} pulses={allPulses}
-                selected={selected} onSelect={(code) => flyTo(code)} focus={focusPlace}
+                selected={selected} onSelect={(code) => flyTo(code)} focus={focusPlace} divisions={divisions}
                 highlight={highlight} layers={layers} spin={spin} speed={speed} controlRef={globeCtl}
                 key={globeKey} onContextLost={() => {
                   setGlResets((n) => n + 1);
@@ -481,7 +489,36 @@ export default function GlobalThreatMap() {
                 {country.victims30d > 0 && (
                   <div>
                     <h3 className="gtm-subhead">Where in {country.name}</h3>
-                    {country.places?.length ? (
+                    {country.divisions?.length ? (
+                      // Grouped by the real state / province / nation, busiest first.
+                      <ul className="gtm-divisions">
+                        {country.divisions.map((d) => (
+                          <li key={d.name}>
+                            <div className="gtm-division-row">
+                              <button type="button" className={`gtm-where ${focusPlace?.label === d.name ? 'active' : ''}`} onClick={() => flyTo(country.code, { label: d.name, lat: d.lat, lng: d.lng })}>
+                                ◎ {d.name}{d.type ? <span className="gtm-division-type"> {d.type.toLowerCase()}</span> : null}
+                              </button>
+                              <span className="gtm-bar-value">{d.victims30d}</span>
+                            </div>
+                            {d.places.length > 0 && (
+                              <ul className="gtm-places">
+                                {d.places.slice(0, 8).map((p) => {
+                                  const at = country.places.find((x) => x.division === d.name && (x.city || x.region || x.label) === p.label);
+                                  return (
+                                    <li key={p.label}>
+                                      {at
+                                        ? <button type="button" className={`gtm-where ${focusPlace?.label === at.label ? 'active' : ''}`} onClick={() => flyTo(country.code, at)}>◦ {p.label}</button>
+                                        : <span>◦ {p.label}</span>}
+                                      <span className="gtm-bar-value">{p.victims30d}</span>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : country.places?.length ? (
                       <ul className="gtm-places">
                         {country.places.slice(0, 10).map((p) => (
                           <li key={p.label}>
@@ -680,7 +717,7 @@ export default function GlobalThreatMap() {
               Every figure is counted from these public feeds; nothing is estimated. Victim counts are organisations named on
               ransomware leak sites, so the true number of attacks is higher. A victim is placed in its state, province or city only
               when the feed's own description names it ({snap ? `${fmt(t.victimsPlaced30d)} of ${fmt(t.ransomwareVictims30d)}` : '—'} this month);
-              place data from GeoNames (CC BY 4.0) and the countries-states-cities database (ODbL).
+              place data from GeoNames (CC BY 4.0) and the countries-states-cities database (ODbL); state / province borders from Natural Earth (public domain).
             </p>
           </HudPanel>
         </section>

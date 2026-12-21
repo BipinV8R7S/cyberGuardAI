@@ -7,6 +7,7 @@ import { cleanShapes } from './cleanShapes';
 
 const COUNTRY_SHAPES = cleanShapes(feature(worldTopo, worldTopo.objects.countries).features);
 
+
 // A label point for every country: the centre of its largest landmass, so France
 // is labelled in France rather than between it and French Guiana.
 const COUNTRY_LABELS = COUNTRY_SHAPES.map((f) => {
@@ -32,6 +33,10 @@ const OUTAGE_COLOR = { mobile: '#3dff9a', other: '#ffd23f' };
 // Everything not involving the selected country fades to this, so its own attacks stand out.
 const FADED_ARC = ['rgba(110, 140, 190, 0.02)', 'rgba(110, 140, 190, 0.07)'];
 const FADED = 'rgba(110, 140, 190, 0.18)';
+// With a country selected its own arcs are drawn see-through too, so they never hide its place names.
+const SOFT_ARC = Object.fromEntries(Object.entries(ARC_COLORS).map(([k, [a, b]]) => [k, [a.replace(/[\d.]+\)$/, '0.05)'), b.replace(/[\d.]+\)$/, '0.32)')]]));
+// The globe's label font has no accents: "Münster" would show as "M?nster".
+const plain = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss').replace(/[^\x20-\x7e]/g, '');
 // Each arc type also has its own dash pattern, so it can be told apart without colour.
 export const ARC_DASH = { ransomware: [0.35, 1.4], web: [0.9, 0.5], ddos: [0.06, 0.18] };
 const REDUCED_MOTION = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -83,30 +88,81 @@ const shortName = (n) => n
  * Names of the states, provinces and cities where victims are: all of them for the
  * selected country, otherwise the busiest places worldwide.
  */
-function placeLabels(countries, selected) {
+function placeLabels(countries, selected, byCode, divisions = null) {
   const all = [];
   for (const c of countries) {
     if (selected && c.code !== selected) continue;
     for (const p of c.places || []) all.push({ ...p, code: c.code, country: c.name });
   }
   all.sort((a, b) => b.victims30d - a.victims30d);
-  return all.slice(0, selected ? 40 : 15).map((p) => ({
-    lat: p.lat, lng: p.lng, code: p.code, place: true, hot: false,
-    text: `${(p.city || p.region || p.label).toUpperCase()} · ${p.victims30d}`,
-    size: selected ? 0.62 : 0.5,
-    title: `${p.label}, ${p.country}`
+  // Text and spacing scale with the selected country, so a small country like the
+  // UK gets small, well-spaced labels instead of a pile of overlapping ones.
+  const span = selected ? countrySpan(byCode.get(selected)) : 40;
+  const size = selected ? Math.max(0.16, Math.min(0.62, span * 0.032)) : 0.5;
+  // Each label's box in degrees (text sits centred above its dot). A quieter label whose
+  // box would touch one already shown is left to its tooltip and the "Where in" list.
+  const box = (text, lat, lng, sz) => {
+    const k = Math.cos((lat * Math.PI) / 180) || 1;
+    const w = (text.length * sz * 0.62) / k;
+    return { x0: lng - w / 2 - sz * 0.3, x1: lng + w / 2 + sz * 0.3, y0: lat - sz * 0.4, y1: lat + sz * 1.5 };
+  };
+  const candidates = [];
+  const country = selected ? countries.find((c) => c.code === selected) : null;
+  if (selected && divisions?.country === selected) {
+    // The country's real states / provinces / nations: hit ones first (busiest first), named with their count.
+    const hits = new Map((country?.divisions || []).map((d) => [d.name, d]));
+    const dsize = size * 1.25;
+    const divs = divisions.divisions.map((d) => ({ ...d, hit: hits.get(d.name) }))
+      .sort((x, y) => (y.hit?.victims30d || 0) - (x.hit?.victims30d || 0));
+    for (const d of divs.filter((x) => x.hit)) {
+      candidates.push({ kind: 'division', lat: d.lat, lng: d.lng, size: dsize, text: `${d.name} · ${d.hit.victims30d}`, count: d.hit.victims30d, title: `${d.name} (${(d.type || 'division').toLowerCase()}), ${country.name}` });
+    }
+    // Then the cities and counties named inside them.
+    for (const p of all) {
+      if (p.label === p.division) continue;
+      candidates.push({ kind: 'place', lat: p.lat, lng: p.lng, size, text: `${p.city || p.region || p.label} · ${p.victims30d}`, count: p.victims30d, title: `${p.label}${p.division && !p.label.includes(p.division) ? `, ${p.division}` : ''}, ${p.country}` });
+    }
+    // Quiet divisions last, named without a count, so the whole country reads as a map.
+    for (const d of divs.filter((x) => !x.hit)) {
+      candidates.push({ kind: 'quiet', lat: d.lat, lng: d.lng, size: size * 0.95, text: d.name, count: 0, title: `${d.name} (${(d.type || 'division').toLowerCase()}), ${country?.name || ''} — no claims in 30 days` });
+    }
+  } else {
+    for (const p of all) {
+      candidates.push({ kind: 'place', lat: p.lat, lng: p.lng, size, text: `${p.city || p.region || p.label} · ${p.victims30d}`, count: p.victims30d, title: `${p.label}, ${p.country}` });
+    }
+  }
+  const kept = [];
+  const limit = selected ? 60 : 15;
+  for (const c of candidates) {
+    if (kept.length >= limit) break;
+    const bx = box(c.text, c.lat, c.lng, c.size);
+    if (kept.some(({ bx: o }) => bx.x0 < o.x1 && bx.x1 > o.x0 && bx.y0 < o.y1 && bx.y1 > o.y0)) continue;
+    kept.push({ c, bx });
+  }
+  return kept.map(({ c }) => ({
+    lat: c.lat, lng: c.lng, code: selected || null, place: true, hot: false, kind: c.kind,
+    text: plain(c.text).toUpperCase(),
+    count: c.count,
+    size: c.size,
+    dot: c.kind === 'quiet' ? 0.001 : Math.max(0.05, c.size * (c.kind === 'division' ? 0.36 : 0.3)),
+    title: c.title
   }));
 }
 
+/** Rough width of a country in degrees, from the area of its main landmass. */
+function countrySpan(label) {
+  return label ? Math.max(2, (Math.sqrt(label.area) * 180) / Math.PI) : 20;
+}
+
 /** Labels for all countries; the most-hit countries get bigger, brighter labels. */
-function countryLabels(byCcn3, hotList) {
+function countryLabels(byCcn3, hotList, hide = null) {
   const hot = new Set(hotList.map((c) => c.code));
-  return COUNTRY_LABELS.map((l) => {
+  return COUNTRY_LABELS.filter((l) => !hide || byCcn3.get(l.ccn3)?.code !== hide).map((l) => {
     const c = byCcn3.get(l.ccn3);
     const isHot = Boolean(c && hot.has(c.code));
     // Small countries get small text so neighbours stay readable.
     const size = isHot ? 0.95 : Math.max(0.32, Math.min(0.75, 0.32 + Math.sqrt(l.area) * 2.2));
-    return { ...l, code: c?.code || null, text: (c?.name || shortName(l.atlasName)).toUpperCase(), size, hot: isHot };
+    return { ...l, code: c?.code || null, text: plain(c?.name || shortName(l.atlasName)).toUpperCase(), size, hot: isHot };
   });
 }
 
@@ -137,7 +193,7 @@ function heat(victims, max) {
 const HOME_VIEW = { lat: 25, lng: -30, altitude: 1.9 };
 
 export default function ThreatGlobe({
-  countries, arcs, outages = [], pulses, selected, onSelect, onOutage, focus = null,
+  countries, arcs, outages = [], pulses, selected, onSelect, onOutage, focus = null, divisions = null,
   highlight = null, layers = { ransomware: true, web: true, ddos: true, outages: true, spikes: true, labels: true }, spin = true, speed = 0.3, controlRef, onContextLost
 }) {
   const mountRef = useRef(null);
@@ -156,6 +212,13 @@ export default function ThreatGlobe({
   const meshSig = countries.map((c) => `${c.ccn3}:${c.victims30d}:${c.victims7d}:${c.c2Online}`).join('|');
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const byCcn3 = useMemo(() => new Map(countries.filter((c) => c.ccn3).map((c) => [c.ccn3, c])), [meshSig]);
+  // Country code -> its label point and area (for zoom and label sizing).
+  const labelByCode = useMemo(() => {
+    const m = new Map();
+    for (const l of COUNTRY_LABELS) { const c = byCcn3.get(l.ccn3); if (c) m.set(c.code, l); }
+    return m;
+  }, [byCcn3]);
+  const selectedSpan = selected ? countrySpan(labelByCode.get(selected)) : 40;
   const maxVictims = useMemo(() => countries.reduce((m, c) => Math.max(m, c.victims30d), 0), [countries]);
 
   // Create the globe once.
@@ -263,11 +326,14 @@ export default function ThreatGlobe({
       .hexPolygonsData(COUNTRY_SHAPES)
       .hexPolygonColor((f) => {
         const c = byCcn3.get(f.id);
-        if (selected && c && c.code === selected) return '#ffe066';
+        if (selected && c && c.code === selected) return 'rgba(120, 200, 255, 0.34)';
         if (selected) return 'rgba(60, 120, 230, 0.12)';
         if (highlight) return c && highlight.has(c.code) ? '#ff3b4e' : 'rgba(70, 140, 255, 0.16)';
         return heat(c?.victims30d, maxVictims);
       })
+      // Finer, tighter hexes for a small selected country so it isn't drawn in big blobs.
+      .hexPolygonResolution((f) => (selected && byCcn3.get(f.id)?.code === selected && selectedSpan < 12 ? 4 : 3))
+      .hexPolygonMargin((f) => (selected && byCcn3.get(f.id)?.code === selected ? 0.3 : 0.45))
       .hexPolygonLabel((f) => {
         const c = byCcn3.get(f.id);
         const name = esc(c?.name || f.properties.name);
@@ -280,7 +346,7 @@ export default function ThreatGlobe({
         const c = byCcn3.get(f.id);
         if (c) onSelectRef.current?.(c.code);
       });
-  }, [byCcn3, maxVictims, selected, highlight]);
+  }, [byCcn3, maxVictims, selected, selectedSpan, highlight]);
 
   // Hotspot spikes, labels for the most-hit countries, arcs and pulses.
   useEffect(() => {
@@ -290,32 +356,48 @@ export default function ThreatGlobe({
     const spikes = spikePoints(hot);
     const maxSpike = spikes.reduce((m, p) => Math.max(m, p.victims), 1);
     globe
-      .pointsData(!layers.spikes ? [] : spikes.map((p) => ({ ...p, alt: 0.01 + 0.18 * (Math.log1p(p.victims) / Math.log1p(maxSpike)) })))
-      .pointColor((p) => (selected && p.code !== selected ? FADED : p.located ? '#ff3b4e' : '#ff8a5c'))
-      .pointRadius((p) => (p.located ? 0.28 : 0.36))
+      // Zoomed in on a small country, spikes shrink with it so they don't swamp the map.
+      .pointsData(!layers.spikes ? [] : spikes.map((p) => {
+        const local = selected && p.code === selected;
+        const scale = local ? Math.max(0.15, Math.min(1, selectedSpan / 25)) : 1;
+        const h = Math.log1p(p.victims) / Math.log1p(maxSpike);
+        return { ...p, alt: (0.01 + 0.18 * h) * scale * (p.located || !local ? 1 : 0.6), r: (p.located ? 0.28 : 0.36) * Math.max(0.3, scale) };
+      }))
+      .pointColor((p) => (selected && p.code !== selected ? FADED : p.located ? '#ff3b4e' : selected ? 'rgba(255, 138, 92, 0.55)' : '#ff8a5c'))
+      .pointRadius((p) => p.r)
       .pointLabel((p) => `<div class="globe-tip"><b>${esc(p.title)}</b><br/>${p.victims} ransomware victim${p.victims === 1 ? '' : 's'} (30d)${p.located ? '' : '<br/><i>The feed gives only the country</i>'}</div>`)
       .onPointClick((c) => onSelectRef.current?.(c.code))
       // Every country is named; the most-hit ones larger and brighter.
-      .labelsData(layers.labels ? [...countryLabels(byCcn3, hot.slice(0, 12)), ...placeLabels(hot, selected)] : [])
+      // While a country's own places are named, its big name label (also in the banner) is left out.
+      .labelsData(layers.labels ? (() => {
+        const places = placeLabels(hot, selected, labelByCode, divisions);
+        const cap = Math.max(0.3, selectedSpan * 0.05);
+        const names = countryLabels(byCcn3, hot.slice(0, 12), selected && places.length ? selected : null)
+          .map((l) => (selected && l.code !== selected ? { ...l, size: Math.min(l.size, cap) } : l));
+        return [...names, ...places];
+      })() : [])
       .labelLat((l) => l.lat)
       .labelLng((l) => l.lng)
       .labelText((l) => l.text)
       .labelSize((l) => l.size)
-      .labelDotRadius((l) => (l.hot ? 0.45 : l.place ? 0.2 : 0.12))
-      .labelLabel((l) => (l.place ? `<div class="globe-tip"><b>${esc(l.title)}</b><br/>${esc(l.text.split(' · ')[1])} ransomware victims (30d)</div>` : ''))
-      .labelColor((l) => (l.place ? '#ffd27a' : selected && l.code !== selected ? 'rgba(150, 180, 230, 0.22)'
+      .labelDotRadius((l) => (l.hot ? 0.45 : l.place ? l.dot : 0.12))
+      .labelLabel((l) => (l.place ? `<div class="globe-tip"><b>${esc(l.title)}</b>${l.count ? `<br/>${esc(l.count)} ransomware victim${l.count === 1 ? '' : 's'} (30d)` : ''}</div>` : ''))
+      .labelColor((l) => (l.kind === 'division' ? '#ffe9a8' : l.kind === 'quiet' ? 'rgba(160, 210, 255, 0.55)' : l.place ? '#ffd27a' : selected && l.code !== selected ? 'rgba(150, 180, 230, 0.22)'
         : l.hot || l.code === selected ? 'rgba(240, 248, 255, 0.95)' : 'rgba(170, 205, 255, 0.62)'))
       .onLabelClick((l) => l.code && onSelectRef.current?.(l.code))
       // Only real attacks are drawn: every arc comes from a feed record, none are decorative.
       .arcsData(arcs.filter((a) => ARC_COLORS[a.type || 'ransomware'] && layers[a.type || 'ransomware'] !== false))
       // With a country selected, only arcs to or from it keep their colour.
-      .arcColor((a) => (selected && a.from !== selected && a.to !== selected ? FADED_ARC : ARC_COLORS[a.type] || ARC_COLORS.ransomware))
+      // With a country selected every arc is blurred back: its own stay faintly coloured and thin,
+      // the rest almost vanish, so arcs no longer pile up over the country's place names.
+      .arcColor((a) => (!selected ? ARC_COLORS[a.type] || ARC_COLORS.ransomware
+        : a.from === selected || a.to === selected ? SOFT_ARC[a.type] || SOFT_ARC.ransomware : FADED_ARC))
       .arcStroke((a) => {
         const base = a.type === 'ransomware' ? 0.45 : 0.35 + Math.min(0.9, (a.share || 0) / 12);
-        return selected && (a.from === selected || a.to === selected) ? base * 1.8 : base;
+        return selected ? Math.min(base, 0.18 + selectedSpan * 0.012) : base;
       })
       .arcLabel(arcTip);
-  }, [countries, byCcn3, arcs, maxVictims, highlight, layers, selected]);
+  }, [countries, byCcn3, labelByCode, selectedSpan, divisions, arcs, maxVictims, highlight, layers, selected]);
 
   // Outage markers (mobile networks in green, others in amber). Rebuilt only when the list changes.
   const outageSig = outages.map((o) => `${o.id}:${o.ongoing}`).join('|');
@@ -359,6 +441,22 @@ export default function ThreatGlobe({
     globeRef.current?.ringsData(REDUCED_MOTION ? [] : pulses);
   }, [pulses]);
 
+  // The selected country's real internal borders (states, provinces, nations), from Natural Earth.
+  useEffect(() => {
+    const globe = globeRef.current;
+    if (!globe) return;
+    const lines = selected && divisions?.country === selected ? divisions.borders : [];
+    globe
+      .pathsData(lines)
+      .pathPoints((l) => l)
+      .pathPointLat((p) => p[0])
+      .pathPointLng((p) => p[1])
+      .pathPointAlt(0.0075)
+      .pathColor(() => 'rgba(150, 215, 255, 0.75)')
+      .pathStroke(null)
+      .pathTransitionDuration(0);
+  }, [selected, divisions]);
+
   // Fly to a selected country, or to the exact place picked (a state or city).
   // Only when the selection changes, not on every data refresh.
   const countriesRef = useRef(countries);
@@ -370,7 +468,11 @@ export default function ThreatGlobe({
       return;
     }
     const c = countriesRef.current.find((x) => x.code === selected);
-    if (c) globeRef.current.pointOfView({ lat: c.lat, lng: c.lng, altitude: 1.35 }, 1200);
+    // Zoom to fit the country: close in on small ones, stay wide for large ones.
+    const span = countrySpan(labelByCode.get(selected));
+    const label = labelByCode.get(selected);
+    if (c) globeRef.current.pointOfView({ lat: label?.lat ?? c.lat, lng: label?.lng ?? c.lng, altitude: Math.max(0.35, Math.min(1.5, span / 28)) }, 1200);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, focus]);
 
   return <div ref={mountRef} className="threat-globe" />;

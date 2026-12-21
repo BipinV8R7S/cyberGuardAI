@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findPlace } from '../src/lib/places.js';
+import { findPlace, getDivisions } from '../src/lib/places.js';
 import { buildSnapshot } from '../src/lib/globalThreats.js';
 
 test('finds a US state from "<State>-based" and a city from "City, ST"', () => {
@@ -55,4 +55,37 @@ test('snapshot places victims, arc ends and country breakdowns inside the countr
 test('the country\'s own name is not a place inside it', () => {
   assert.equal(findPlace('GB', 'A United Kingdom law firm'), null);
   assert.equal(findPlace('US', 'A Georgia-based clinic').label, 'Georgia');
+});
+
+test('places are grouped by the real state / province / nation they lie in', () => {
+  assert.equal(findPlace('GB', 'Law firm based in Liverpool').division, 'England');
+  assert.equal(findPlace('GB', 'Distillery in Glasgow').division, 'Scotland');
+  assert.equal(findPlace('GB', 'Council offices in Cardiff').division, 'Wales');
+  assert.equal(findPlace('US', 'Clinic group headquartered in Austin, TX').division, 'Texas');
+  assert.equal(findPlace('US', 'A hospital in St. Louis').division, 'Missouri', 'border city keeps its own state');
+  assert.equal(findPlace('DE', 'Logistics firm in Hamburg').division, 'Hamburg');
+  assert.equal(findPlace('DE', 'Maschinenbau in Stuttgart').division, 'Baden-Württemberg');
+  assert.equal(findPlace('FR', 'designer furniture brand based in Lyon').division, 'Auvergne-Rhône-Alpes');
+
+  const NOW = Date.parse('2026-12-20T12:00:00Z');
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const s = buildSnapshot({
+    ransomware: [
+      { victim: 'A', group: 'qilin', country: 'GB', discovered: at(3), description: 'Accountants in Liverpool' },
+      { victim: 'B', group: 'qilin', country: 'GB', discovered: at(4), description: 'Retailer in Manchester' },
+      { victim: 'C', group: 'akira', country: 'GB', discovered: at(5), description: 'Brewery in Edinburgh' }
+    ]
+  }, NOW);
+  const gb = s.countries.find((c) => c.code === 'GB');
+  assert.deepEqual(gb.divisions.map((d) => [d.name, d.victims30d]), [['England', 2], ['Scotland', 1]]);
+  assert.deepEqual(gb.divisions[0].places.map((p) => p.label), ['Liverpool', 'Manchester']);
+  assert.equal(gb.divisions[0].type, 'Nation');
+});
+
+test('divisions endpoint data has names, label points and borders', () => {
+  const gb = getDivisions('GB');
+  assert.deepEqual(gb.divisions.map((d) => d.name).sort(), ['England', 'Northern Ireland', 'Scotland', 'Wales']);
+  assert.ok(gb.borders.length > 0 && gb.borders[0][0].length === 2);
+  assert.equal(getDivisions('US').divisions.length >= 50, true);
+  assert.equal(getDivisions('XX'), null);
 });

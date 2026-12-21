@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { asyncRoute } from '../lib/validation.js';
+import { getDivisions } from '../lib/places.js';
 
 export function createGlobalRouter({ globalThreats, osint }) {
   const router = Router();
@@ -19,6 +20,15 @@ export function createGlobalRouter({ globalThreats, osint }) {
     const { refreshed, sources } = await globalThreats.refreshExpired();
     res.json({ refreshed, live: sources.filter((x) => x.ok).length, total: sources.length, at: new Date().toISOString() });
   }));
+
+  // A country's real states / provinces / nations: names, label points and the borders between them.
+  router.get('/global/divisions/:cc', (req, res) => {
+    const cc = String(req.params.cc || '').toUpperCase();
+    const data = /^[A-Z]{2}$/.test(cc) ? getDivisions(cc) : null;
+    if (!data) return res.status(404).json({ error: 'No divisions for that country' });
+    res.set('Cache-Control', 'public, max-age=86400');
+    res.json(data);
+  });
 
   // OSINT Framework tool directory.
   router.get('/osint', asyncRoute(async (req, res) => {

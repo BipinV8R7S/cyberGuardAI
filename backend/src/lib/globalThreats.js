@@ -1,6 +1,6 @@
 import countries from 'world-countries';
 import { CachedSource, fetchJson } from './cachedSource.js';
-import { findPlace } from './places.js';
+import { findPlace, getDivisions } from './places.js';
 
 /**
  * Live global threat picture built only from public threat-intelligence feeds.
@@ -222,6 +222,24 @@ export function createGlobalThreats({
   return { snapshot, warm, raw, refreshExpired, startAutoRefresh };
 }
 
+/** Victims per real first-level division (state, province, nation), busiest first, then by name. */
+function divisionTotals(cc, places) {
+  const info = new Map((getDivisions(cc)?.divisions || []).map((d) => [d.name, d]));
+  const out = new Map();
+  for (const p of places) {
+    if (!p.division) continue;
+    const d = out.get(p.division) || { name: p.division, type: info.get(p.division)?.type || null, lat: info.get(p.division)?.lat ?? p.lat, lng: info.get(p.division)?.lng ?? p.lng, victims30d: 0, victims7d: 0, places: [] };
+    d.victims30d += p.victims30d;
+    d.victims7d += p.victims7d;
+    // Cities inside the division; a place that is the division itself adds nothing new.
+    if (p.city || p.label !== p.division) d.places.push({ label: p.city || p.region || p.label, victims30d: p.victims30d });
+    out.set(p.division, d);
+  }
+  return [...out.values()]
+    .map((d) => ({ ...d, places: d.places.sort((a, b) => b.victims30d - a.victims30d || a.label.localeCompare(b.label)) }))
+    .sort((a, b) => b.victims30d - a.victims30d || a.name.localeCompare(b.name));
+}
+
 /** Pure: turns raw feed data into the page model. Exported for tests. */
 export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = false, ransomwareKeyConfigured = false, radarConfigured = false } = {}) {
   const within = (t, ms) => t != null && t <= nowMs + HOUR && nowMs - t <= ms;
@@ -249,7 +267,7 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
     .filter((v) => within(v.time, 30 * DAY))
     // Where inside the country, when the published description names a state, province or city.
     .map(({ description, ...v }) => ({ ...v, place: v.country ? findPlace(v.country.code, description, v.victim) : null }));
-  const placeOut = (p) => (p ? { label: p.label, region: p.region, city: p.city, lat: p.lat, lng: p.lng } : null);
+  const placeOut = (p) => (p ? { label: p.label, division: p.division || null, region: p.region, city: p.city, lat: p.lat, lng: p.lng } : null);
 
   const groups = new Map();
   const sectors = new Map();
@@ -503,6 +521,8 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
       attacks30d: c.attacks30d, c2Online: c.c2Online, outagesActive: c.outagesActive,
       // Victims located inside the country (state / province / city), and how many weren't.
       places: [...c.places.values()].sort((a, b) => b.victims30d - a.victims30d).slice(0, 40),
+      // The same victims grouped by the real state / province / nation they are in, busiest first.
+      divisions: divisionTotals(c.code, c.places.values()),
       victimsUnplaced30d: c.unplaced,
       groups: [...c.groups].slice(0, 8),
       topSectors: [...c.sectors.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, count]) => ({ name, count }))

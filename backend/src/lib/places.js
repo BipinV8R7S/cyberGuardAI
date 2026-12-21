@@ -9,6 +9,25 @@ import fs from 'node:fs';
 
 const DATA = JSON.parse(fs.readFileSync(new URL('../data/places.json', import.meta.url), 'utf8'));
 export const PLACE_SOURCES = DATA.sources;
+// Real first-level divisions (states, provinces, nations) with label points and the borders between them.
+const DIVS = JSON.parse(fs.readFileSync(new URL('../data/divisions.json', import.meta.url), 'utf8'));
+export const DIVISION_SOURCE = DIVS.source;
+
+/** A country's divisions: names, types, label points and the borders between them. */
+export function getDivisions(cc) {
+  const c = DIVS.countries[cc];
+  if (!c) return null;
+  return {
+    country: cc,
+    divisions: c.divisions.map(([name, type, lat, lng]) => ({ name, type, lat, lng })),
+    borders: c.borders,
+    source: DIVS.source
+  };
+}
+const divisionAt = (cc, i) => {
+  const d = i >= 0 ? DIVS.countries[cc]?.divisions[i] : null;
+  return d ? { name: d[0], type: d[1], lat: d[2], lng: d[3] } : null;
+};
 
 // Words that are also place names but usually aren't meant as one in a company description.
 const NOT_PLACES = new Set([
@@ -33,17 +52,17 @@ function countryIndex(cc) {
     const countryName = fold(new Intl.DisplayNames(['en'], { type: 'region' }).of(cc) || '').toLowerCase();
     const regions = new Map(); // folded alias -> region
     const byIso = new Map();
-    for (const [name, lat, lng, iso] of raw.regions) {
-      const r = { name, lat, lng, iso };
+    for (const [name, lat, lng, iso, div] of raw.regions) {
+      const r = { name, lat, lng, iso, division: divisionAt(cc, div) };
       byIso.set(iso, r);
       for (const alias of [name, name.replace(SUFFIX, '')]) {
         if (usable(alias) && fold(alias).toLowerCase() !== countryName && !regions.has(fold(alias))) regions.set(fold(alias), r);
       }
     }
     const cities = new Map();
-    for (const [name, lat, lng, , admin] of raw.cities) {
+    for (const [name, lat, lng, , admin, div] of raw.cities) {
       const key = fold(name);
-      if (usable(name) && !cities.has(key)) cities.set(key, { name, lat, lng, region: admin ? byIso.get(admin) || null : null });
+      if (usable(name) && !cities.has(key)) cities.set(key, { name, lat, lng, region: admin ? byIso.get(admin) || null : null, division: divisionAt(cc, div) });
     }
     const alt = (keys) => [...keys.keys()].sort((a, b) => b.length - a.length).map(esc).join('|');
     // Capitalised names only, so ordinary words don't match.
@@ -60,6 +79,9 @@ function countryIndex(cc) {
 }
 
 const result = (region, city, at) => ({
+  // The real first-level division (state / province / nation) the place lies in.
+  // A city's own recorded state wins over the (simplified) border it sits next to.
+  division: (at?.region?.division || at?.division || region?.division)?.name || null,
   region: region?.name || null,
   city: city || null,
   // "Abu Dhabi, Abu Dhabi Emirate" reads as just "Abu Dhabi".
