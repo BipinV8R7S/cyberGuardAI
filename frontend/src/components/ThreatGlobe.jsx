@@ -2,9 +2,21 @@ import { useEffect, useImperativeHandle, useMemo, useRef } from 'react';
 import Globe from 'globe.gl';
 import { feature } from 'topojson-client';
 import worldTopo from 'world-atlas/countries-110m.json';
+import { geoArea, geoCentroid } from 'd3-geo';
 import { cleanShapes } from './cleanShapes';
 
 const COUNTRY_SHAPES = cleanShapes(feature(worldTopo, worldTopo.objects.countries).features);
+
+// A label point for every country: the centre of its largest landmass, so France
+// is labelled in France rather than between it and French Guiana.
+const COUNTRY_LABELS = COUNTRY_SHAPES.map((f) => {
+  const g = f.geometry;
+  const main = g.type === 'MultiPolygon'
+    ? g.coordinates.map((c) => ({ type: 'Polygon', coordinates: c })).sort((a, b) => geoArea(b) - geoArea(a))[0]
+    : g;
+  const [lng, lat] = geoCentroid(main);
+  return { ccn3: f.id, atlasName: f.properties.name, lat, lng, area: geoArea(main) };
+}).filter((l) => Number.isFinite(l.lat) && Number.isFinite(l.lng));
 const MESH_IDLE = 'rgba(80, 165, 255, 0.32)';
 
 // Tooltips are HTML; feed text (group and country names) must not become markup.
@@ -51,6 +63,23 @@ function outageMarker(o, onPick) {
   el.setAttribute('aria-label', el.title);
   el.addEventListener('click', (ev) => { ev.stopPropagation(); onPick?.(o); });
   return el;
+}
+
+const shortName = (n) => n
+  .replace(/^United States of America$/, 'United States')
+  .replace(/^Dem\. Rep\. Congo$/, 'DR Congo')
+  .replace(/^Bosnia and Herz\.$/, 'Bosnia & Herz.');
+
+/** Labels for all countries; the most-hit countries get bigger, brighter labels. */
+function countryLabels(byCcn3, hotList) {
+  const hot = new Set(hotList.map((c) => c.code));
+  return COUNTRY_LABELS.map((l) => {
+    const c = byCcn3.get(l.ccn3);
+    const isHot = Boolean(c && hot.has(c.code));
+    // Small countries get small text so neighbours stay readable.
+    const size = isHot ? 0.95 : Math.max(0.32, Math.min(0.75, 0.32 + Math.sqrt(l.area) * 2.2));
+    return { ...l, code: c?.code || null, text: (c?.name || shortName(l.atlasName)).toUpperCase(), size, hot: isHot };
+  });
 }
 
 /**
@@ -235,16 +264,20 @@ export default function ThreatGlobe({
       .pointRadius((p) => (p.located ? 0.28 : 0.36))
       .pointLabel((p) => `<div class="globe-tip"><b>${esc(p.title)}</b><br/>${p.victims} ransomware victim${p.victims === 1 ? '' : 's'} (30d)${p.located ? '' : '<br/><i>The feed gives only the country</i>'}</div>`)
       .onPointClick((c) => onSelectRef.current?.(c.code))
-      .labelsData(layers.labels ? hot.slice(0, 12) : [])
-      .labelLat((c) => c.lat)
-      .labelLng((c) => c.lng)
-      .labelText((c) => c.name.toUpperCase())
-      .onLabelClick((c) => onSelectRef.current?.(c.code))
+      // Every country is named; the most-hit ones larger and brighter.
+      .labelsData(layers.labels ? countryLabels(byCcn3, hot.slice(0, 12)) : [])
+      .labelLat((l) => l.lat)
+      .labelLng((l) => l.lng)
+      .labelText((l) => l.text)
+      .labelSize((l) => l.size)
+      .labelDotRadius((l) => (l.hot ? 0.45 : 0.12))
+      .labelColor((l) => (l.hot ? 'rgba(240, 248, 255, 0.95)' : 'rgba(170, 205, 255, 0.62)'))
+      .onLabelClick((l) => l.code && onSelectRef.current?.(l.code))
       // Only real attacks are drawn: every arc comes from a feed record, none are decorative.
       .arcsData(arcs.filter((a) => ARC_COLORS[a.type || 'ransomware'] && layers[a.type || 'ransomware'] !== false))
       .arcColor((a) => ARC_COLORS[a.type] || ARC_COLORS.ransomware)
       .arcLabel(arcTip);
-  }, [countries, arcs, maxVictims, highlight, layers]);
+  }, [countries, byCcn3, arcs, maxVictims, highlight, layers]);
 
   // Outage markers (mobile networks in green, others in amber). Rebuilt only when the list changes.
   const outageSig = outages.map((o) => `${o.id}:${o.ongoing}`).join('|');
