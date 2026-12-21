@@ -9,6 +9,8 @@ import './global.css';
 const REFRESH_MS = 30_000;
 const NEW_FOR_MS = 5 * 60_000;
 const VERSION_CHECK_MS = 5 * 60_000;
+// People who asked their system for less motion get a still globe by default.
+const REDUCED_MOTION = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const full = new Intl.NumberFormat('en-US');
@@ -43,13 +45,17 @@ const LAYERS = [
   ['labels', 'LABELS', 'Country labels']
 ];
 
-function PairList({ pairs, tone }) {
+function PairList({ pairs, tone, country }) {
   if (!pairs.length) return <p className="gtm-empty">No attack pairs reported in the last 24 hours.</p>;
   const max = pairs[0].share || 1;
+  const involves = (p) => p.from === country || p.to === country;
+  // With a country selected, list its routes first and fade the others.
+  const shown = country ? [...pairs.filter(involves), ...pairs.filter((p) => !involves(p))] : pairs;
   return (
     <ol className={`gtm-bars gtm-pairs tone-${tone}`}>
-      {pairs.slice(0, 6).map((p) => (
-        <li key={`${p.from}-${p.to}`}>
+      {country && !pairs.some(involves) && <li className="gtm-empty">None of the top routes involve this country.</li>}
+      {shown.slice(0, 6).map((p) => (
+        <li key={`${p.from}-${p.to}`} className={country ? (involves(p) ? 'is-match' : 'is-faded') : ''}>
           <div className="gtm-bar-row">
             <span className="gtm-bar-name">{p.fromName} → {p.toName}</span>
             <span className="gtm-bar-value">{p.share}%</span>
@@ -58,6 +64,16 @@ function PairList({ pairs, tone }) {
         </li>
       ))}
     </ol>
+  );
+}
+
+/** Shown on side panels while a country is selected: what they're limited to, and a way back. */
+function CountryChip({ name, onClear }) {
+  return (
+    <div className="gtm-country-chip" role="status">
+      Only <b>{name}</b>
+      <button type="button" onClick={onClear} aria-label="Show all countries">✕ ALL</button>
+    </div>
   );
 }
 
@@ -77,23 +93,29 @@ function StatTile({ label, value, tone = 'cyan', hint, onClick, active }) {
   );
 }
 
-function BarList({ items, valueKey, labelKey = 'name', sub, onPick, activeName }) {
+function BarList({ items, valueKey, labelKey = 'name', sub, onPick, activeName, matches = null }) {
   const max = items.reduce((m, x) => Math.max(m, x[valueKey]), 0) || 1;
   return (
     <ol className={`gtm-bars ${onPick ? 'pickable' : ''}`}>
       {items.map((x) => (
-        <li key={x[labelKey]} className={activeName === x[labelKey] ? 'active' : ''}
-          {...(onPick ? {
-            role: 'button', tabIndex: 0, title: 'Show on the globe',
-            onClick: () => onPick(x[labelKey]),
-            onKeyDown: (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onPick(x[labelKey]); } }
-          } : {})}>
-          <div className="gtm-bar-row">
-            <span className="gtm-bar-name">{x[labelKey]}</span>
-            <span className="gtm-bar-value">{x[valueKey]}</span>
-          </div>
-          <div className="gtm-bar-track"><i style={{ width: `${(100 * x[valueKey]) / max}%` }} /></div>
-          {sub && <div className="gtm-bar-sub">{sub(x)}</div>}
+        <li key={x[labelKey]} className={`${activeName === x[labelKey] ? 'active' : ''} ${matches ? (matches.has(x[labelKey]) ? 'is-match' : 'is-faded') : ''}`}>
+          {(() => {
+            const body = (
+              <>
+                <span className="gtm-bar-row">
+                  <span className="gtm-bar-name">{x[labelKey]}</span>
+                  <span className="gtm-bar-value">{x[valueKey]}</span>
+                </span>
+                <span className="gtm-bar-track" aria-hidden="true"><i style={{ width: `${(100 * x[valueKey]) / max}%` }} /></span>
+                {sub && <span className="gtm-bar-sub">{sub(x)}</span>}
+              </>
+            );
+            // A real button, so keyboards and screen readers treat it as one.
+            return onPick ? (
+              <button type="button" className="gtm-bar-btn" title="Show on the globe"
+                aria-pressed={activeName === x[labelKey]} onClick={() => onPick(x[labelKey])}>{body}</button>
+            ) : body;
+          })()}
         </li>
       ))}
     </ol>
@@ -112,7 +134,8 @@ export default function GlobalThreatMap() {
   const [layers, setLayers] = useState({ ransomware: true, web: true, ddos: true, outages: true, spikes: true, labels: true });
   const [outageView, setOutageView] = useState('mobile'); // 'mobile' | 'all'
   const [focusPlace, setFocusPlace] = useState(null); // { country, lat, lng, label, key }
-  const [spin, setSpin] = useState(true);
+  const [spin, setSpin] = useState(!REDUCED_MOTION);
+  const [announcement, setAnnouncement] = useState(''); // read out by screen readers
   const [speed, setSpeed] = useState(0.3);
   const [globeKey, setGlobeKey] = useState(0); // bumped to rebuild the globe if the GPU resets it
   const [glResets, setGlResets] = useState(0);
@@ -135,6 +158,8 @@ export default function GlobalThreatMap() {
       }
       loadedOnce.current = true;
       if (fresh.length) {
+        const first = fresh[0];
+        setAnnouncement(`${fresh.length} new event${fresh.length === 1 ? '' : 's'}: ${EVENT_META[first.type]?.label.toLowerCase() || first.type}, ${first.title}${fresh.length > 1 ? ', and more' : ''}.`);
         const where = new Map(data.countries.map((c) => [c.code, c]));
         setPulses(fresh.map((e) => where.get(e.country)).filter(Boolean).map((c, i) => ({ lat: c.lat, lng: c.lng, id: `${c.code}-${t}-${i}` })));
       }
@@ -198,7 +223,13 @@ export default function GlobalThreatMap() {
     const extra = (snap.victims || []).filter((v) => !seen.has(v.id));
     return [...snap.events, ...extra].sort((x, y) => Date.parse(y.time) - Date.parse(x.time));
   }, [snap]);
-  const events = (focus ? pool : snap?.events || []).filter((e) => (filter === 'all' || e.type === filter) && matchesFocus(e)).slice(0, focus ? 80 : undefined);
+  // With a country selected the stream shows only that country's events (from the full recent list).
+  const events = (focus || selected ? pool : snap?.events || [])
+    .filter((e) => (filter === 'all' || e.type === filter) && matchesFocus(e) && (!selected || e.country === selected))
+    .slice(0, focus || selected ? 80 : undefined);
+  // Groups active in the selected country, and its sectors (from its victims in the last 30 days).
+  const countryGroups = useMemo(() => (selected ? new Set(pool.filter((e) => e.country === selected && e.group).map((e) => e.group)) : null), [selected, pool]);
+  const countrySectors = useMemo(() => (selected ? new Set(pool.filter((e) => e.country === selected && e.sector).map((e) => e.sector)) : null), [selected, pool]);
   const countryEvents = country ? pool.filter((e) => e.country === country.code).slice(0, 8) : [];
 
   // Countries to light up on the globe for the current group / sector focus.
@@ -229,7 +260,7 @@ export default function GlobalThreatMap() {
   // Arc types with at least one current attack; types with none get no legend entry or toggle.
   const arcTypes = useMemo(() => new Set(stableArcs.map((a) => a.type || 'ransomware')), [stableArcs]);
   const outages = snap?.outages || [];
-  const listedOutages = outageView === 'mobile' ? outages.filter((o) => o.mobile) : outages;
+  const listedOutages = (outageView === 'mobile' ? outages.filter((o) => o.mobile) : outages).filter((o) => !selected || o.country === selected);
 
   const showType = (type) => {
     setFilter((f) => (f === type ? 'all' : type));
@@ -246,6 +277,7 @@ export default function GlobalThreatMap() {
     setFocusPlace(place ? { country: code, lat: place.lat, lng: place.lng, label: place.label, key: Date.now() } : null);
     setSelected(code);
   };
+  const clearCountry = () => { setSelected(null); setFocusPlace(null); };
   const toggleLayer = (k) => setLayers((l) => ({ ...l, [k]: !l[k] }));
   const isNew = (id) => {
     const seen = firstSeen.current.get(id);
@@ -318,8 +350,9 @@ export default function GlobalThreatMap() {
           </HudPanel>
 
           <HudPanel code="A2" title="Most Active Ransomware Groups" accent="orange" aside={<span className="hud-meta">30 DAYS</span>}>
+            {country && <CountryChip name={country.name} onClear={clearCountry} />}
             {snap ? (
-              <BarList items={snap.ransomware.topGroups.slice(0, 8)} valueKey="victims30d"
+              <BarList items={snap.ransomware.topGroups.slice(0, 8)} valueKey="victims30d" matches={countryGroups}
                 onPick={(g) => pickFocus('group', g)} activeName={focus?.kind === 'group' ? focus.value : null}
                 sub={(g) => `${g.victims7d} this week · ${g.countries} countr${g.countries === 1 ? 'y' : 'ies'} · last ${timeAgo(g.lastSeen, now)}`} />
             ) : <p className="loading-text">Loading<span className="blink">_</span></p>}
@@ -327,22 +360,31 @@ export default function GlobalThreatMap() {
 
           {snap?.radarConfigured && (
             <HudPanel code="A4" title="Attack Corridors" accent="orange" aside={<span className="hud-meta">24 HOURS</span>}>
-              <h4 className="gtm-subhead"><i className="lg-arc web" /> Web attacks (Layer 7) · share of mitigated traffic</h4>
-              <PairList pairs={snap.attackPairs.web} tone="orange" />
-              <h4 className="gtm-subhead"><i className="lg-arc ddos" /> DDoS (Layer 3) · share of attack traffic</h4>
-              <PairList pairs={snap.attackPairs.ddos} tone="magenta" />
+            {country && <CountryChip name={country.name} onClear={clearCountry} />}
+              <h3 className="gtm-subhead"><i className="lg-arc web" /> Web attacks (Layer 7) · share of mitigated traffic</h3>
+              <PairList pairs={snap.attackPairs.web} tone="orange" country={selected} />
+              <h3 className="gtm-subhead"><i className="lg-arc ddos" /> DDoS (Layer 3) · share of attack traffic</h3>
+              <PairList pairs={snap.attackPairs.ddos} tone="magenta" country={selected} />
               <p className="gtm-footnote">Origin is where attack traffic came from, which is often hijacked machines, not the attacker's home.</p>
             </HudPanel>
           )}
 
           <HudPanel code="A3" title="Targeted Sectors" aside={<span className="hud-meta">30 DAYS</span>}>
-            {snap ? <BarList items={snap.ransomware.topSectors} valueKey="count"
+            {country && <CountryChip name={country.name} onClear={clearCountry} />}
+            {snap ? <BarList items={snap.ransomware.topSectors} valueKey="count" matches={countrySectors}
               onPick={(x) => pickFocus('sector', x)} activeName={focus?.kind === 'sector' ? focus.value : null} /> : <p className="loading-text">Loading<span className="blink">_</span></p>}
           </HudPanel>
         </section>
 
         <section className="gtm-center">
-          <div className="gtm-globe-frame">
+          <p id="gtm-globe-summary" className="sr-only">
+            {snap ? `Interactive 3D globe. ${t.countriesHit30d} countries had ransomware victims in the last 30 days. Most hit: ${
+              snap.countries.slice(0, 5).map((c) => `${c.name} ${c.victims30d}`).join(', ')}. ${
+              snap.radarConfigured ? `${t.attackPairs24h} web and DDoS attack routes in the last 24 hours, ${t.outagesOngoing} internet outages ongoing. ` : ''
+            }The same data is in the panels and lists on this page; use the country picker below the globe to open a country report.` : 'Loading the threat globe.'}
+          </p>
+          <div className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</div>
+          <div className="gtm-globe-frame" role="region" aria-label="Threat globe" aria-describedby="gtm-globe-summary">
             <span className="gtm-corner tl" /><span className="gtm-corner tr" /><span className="gtm-corner bl" /><span className="gtm-corner br" />
             {snap ? (
               <ThreatGlobe countries={snap.countries} arcs={shownArcs} outages={outages}
@@ -360,8 +402,8 @@ export default function GlobalThreatMap() {
               <span><i className="lg-mesh" /> No claims</span>
               <span><i className="lg-hot" /> Ransomware victims (30d)</span>
               {arcTypes.has('ransomware') && <span><i className="lg-arc" /> Ransomware campaign</span>}
-              {arcTypes.has('web') && <span><i className="lg-arc web" /> Web attack (L7)</span>}
-              {arcTypes.has('ddos') && <span><i className="lg-arc ddos" /> DDoS (L3)</span>}
+              {arcTypes.has('web') && <span><i className="lg-arc web" /> Web attack (L7) · long dashes</span>}
+              {arcTypes.has('ddos') && <span><i className="lg-arc ddos" /> DDoS (L3) · dotted</span>}
               {arcTypes.size === 0 && <span>No attack routes reported right now</span>}
               {outages.some((o) => o.mobile) && <span><i className="lg-outage mobile" /> Mobile outage</span>}
               {outages.some((o) => !o.mobile) && <span><i className="lg-outage" /> Internet outage</span>}
@@ -374,19 +416,26 @@ export default function GlobalThreatMap() {
             )}
             <div className="gtm-hint">Drag to rotate · scroll to zoom · click a country</div>
             <div className="gtm-toolbar" role="toolbar" aria-label="Globe controls">
-              <button type="button" className={spin ? 'active' : ''} onClick={() => setSpin((v) => !v)} title="Slow auto-rotation">{spin ? '❚❚ SPIN' : '▶ SPIN'}</button>
+              <button type="button" className={spin ? 'active' : ''} onClick={() => setSpin((v) => !v)} title="Slow auto-rotation" aria-label="Auto-rotate globe" aria-pressed={spin}><span aria-hidden="true">{spin ? '❚❚ ' : '▶ '}</span>SPIN</button>
               {[['SLOW', 0.15], ['MED', 0.3], ['FAST', 0.9]].map(([l, v]) => (
-                <button key={l} type="button" className={speed === v ? 'active' : ''} onClick={() => { setSpeed(v); setSpin(true); }}>{l}</button>
+                <button key={l} type="button" className={speed === v ? 'active' : ''} aria-pressed={speed === v} aria-label={`Rotation speed ${l.toLowerCase()}`} onClick={() => { setSpeed(v); setSpin(true); }}>{l}</button>
               ))}
               <span className="gtm-toolbar-sep" />
-              <button type="button" onClick={() => globeCtl.current?.zoom(0.75)} title="Zoom in">＋</button>
-              <button type="button" onClick={() => globeCtl.current?.zoom(1.33)} title="Zoom out">－</button>
-              <button type="button" onClick={() => { setSelected(null); globeCtl.current?.reset(); }} title="Reset view">RESET</button>
+              <button type="button" onClick={() => globeCtl.current?.zoom(0.75)} title="Zoom in" aria-label="Zoom in">＋</button>
+              <button type="button" onClick={() => globeCtl.current?.zoom(1.33)} title="Zoom out" aria-label="Zoom out">－</button>
+              <button type="button" onClick={() => { setSelected(null); globeCtl.current?.reset(); }} title="Reset view" aria-label="Reset globe view">RESET</button>
               <span className="gtm-toolbar-sep" />
               {LAYERS.filter(([k]) => (['ransomware', 'web', 'ddos'].includes(k) ? arcTypes.has(k) : k !== 'outages' || outages.length > 0)).map(([k, l, tip]) => (
                 <button key={k} type="button" className={`${layers[k] ? 'active' : ''} layer-${k}`} title={`Show or hide: ${tip}`} aria-pressed={layers[k]} onClick={() => toggleLayer(k)}>{l}</button>
               ))}
             </div>
+            {country && !focus && (
+              <div className="gtm-focus" role="status">
+                SHOWING: <b>{country.name}</b> · {shownArcs.filter((x) => x.from === country.code || x.to === country.code).length} attack routes
+                {(() => { const n = outages.filter((o) => o.country === country.code).length; return n ? ` · ${n} outage${n === 1 ? '' : 's'}` : ''; })()}
+                <button type="button" onClick={() => { setSelected(null); setFocusPlace(null); globeCtl.current?.reset(); }} aria-label="Show all countries">✕ ALL</button>
+              </div>
+            )}
             {focus && (
               <div className="gtm-focus">
                 {focus.kind === 'group' ? 'GROUP' : 'SECTOR'}: <b>{focus.value}</b> · {highlight?.size ?? 0} countries
@@ -395,6 +444,15 @@ export default function GlobalThreatMap() {
             )}
           </div>
 
+          <div className="gtm-select-hint">
+              <label htmlFor="gtm-country-pick">{country ? 'Switch country:' : 'Select a country on the globe, or pick one here for its threat report:'}</label>{' '}
+              <select id="gtm-country-pick" className="gtm-country-pick" value={selected || ''} onChange={(ev) => flyTo(ev.target.value)}>
+                <option value="">Choose a country…</option>
+                {[...(snap?.countries || [])].sort((a, b) => a.name.localeCompare(b.name)).map((c) => (
+                  <option key={c.code} value={c.code}>{c.name}{c.victims30d ? ` (${c.victims30d} victims)` : ''}</option>
+                ))}
+              </select>
+            </div>
           {country ? (
             <HudPanel code="C1" title={`Country Report — ${country.name}`} variant="bright"
               aside={<button type="button" className="gtm-close" onClick={() => setSelected(null)}>CLOSE ✕</button>}>
@@ -408,7 +466,7 @@ export default function GlobalThreatMap() {
                 </div>
                 {outages.some((o) => o.country === country.code) && (
                   <div>
-                    <h4 className="gtm-subhead">Network outages here</h4>
+                    <h3 className="gtm-subhead">Network outages here</h3>
                     <ul className="gtm-mini-events">
                       {outages.filter((o) => o.country === country.code).slice(0, 4).map((o) => (
                         <li key={o.id}>
@@ -422,7 +480,7 @@ export default function GlobalThreatMap() {
                 )}
                 {country.victims30d > 0 && (
                   <div>
-                    <h4 className="gtm-subhead">Where in {country.name}</h4>
+                    <h3 className="gtm-subhead">Where in {country.name}</h3>
                     {country.places?.length ? (
                       <ul className="gtm-places">
                         {country.places.slice(0, 10).map((p) => (
@@ -441,12 +499,12 @@ export default function GlobalThreatMap() {
                   </div>
                 )}
                 <div className="gtm-country-lists">
-                  <div><h4>Groups active here</h4><p>{country.groups.length ? country.groups.join(' · ') : 'None in the last 30 days'}</p></div>
-                  <div><h4>Most targeted sectors</h4><p>{country.topSectors.length ? country.topSectors.map((s) => `${s.name} (${s.count})`).join(' · ') : 'Not reported'}</p></div>
+                  <div><h3>Groups active here</h3><p>{country.groups.length ? country.groups.join(' · ') : 'None in the last 30 days'}</p></div>
+                  <div><h3>Most targeted sectors</h3><p>{country.topSectors.length ? country.topSectors.map((s) => `${s.name} (${s.count})`).join(' · ') : 'Not reported'}</p></div>
                 </div>
                 {countryEvents.length > 0 && (
                   <div>
-                    <h4 className="gtm-subhead">Latest events here</h4>
+                    <h3 className="gtm-subhead">Latest events here</h3>
                     <ul className="gtm-mini-events">
                       {countryEvents.map((e) => (
                         <li key={e.id}>
@@ -461,17 +519,18 @@ export default function GlobalThreatMap() {
               </div>
             </HudPanel>
           ) : (
-            <p className="gtm-select-hint">Select a country on the globe for its threat report.</p>
+            null
           )}
         </section>
 
         <section className="gtm-right">
           <div ref={streamRef} />
           <HudPanel code="B1" title="Live Event Stream" variant="bright" accent="orange"
-            aside={<span className="hud-meta">{events.length} EVENTS</span>}>
+            aside={<span className="hud-meta">{country ? `${country.name.toUpperCase()} · ` : ''}{events.length} EVENTS</span>}>
+            {country && <CountryChip name={country.name} onClear={clearCountry} />}
             <div className="gtm-filters" role="group" aria-label="Filter events">
               {['all', 'ransomware', 'attack', 'exploit', 'breach', 'botnet', 'malware', ...(snap?.radarConfigured ? ['outage'] : [])].map((f) => (
-                <button key={f} type="button" className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>
+                <button key={f} type="button" className={filter === f ? 'active' : ''} aria-pressed={filter === f} onClick={() => setFilter(f)}>
                   {f === 'all' ? 'ALL' : EVENT_META[f].label}
                 </button>
               ))}
@@ -509,12 +568,13 @@ export default function GlobalThreatMap() {
           {snap?.radarConfigured && (
             <HudPanel code="B2" title="Mobile & Internet Outages" accent="orange"
               aside={<span className="hud-meta">{fmt(t.outagesOngoing)} ONGOING</span>}>
+            {country && <CountryChip name={country.name} onClear={clearCountry} />}
               <div className="gtm-filters" role="group" aria-label="Which outages">
-                <button type="button" className={outageView === 'mobile' ? 'active' : ''} onClick={() => setOutageView('mobile')}>MOBILE NETWORKS ({outages.filter((o) => o.mobile).length})</button>
-                <button type="button" className={outageView === 'all' ? 'active' : ''} onClick={() => setOutageView('all')}>ALL ({outages.length})</button>
+                <button type="button" className={outageView === 'mobile' ? 'active' : ''} aria-pressed={outageView === 'mobile'} onClick={() => setOutageView('mobile')}>MOBILE NETWORKS ({outages.filter((o) => o.mobile).length})</button>
+                <button type="button" className={outageView === 'all' ? 'active' : ''} aria-pressed={outageView === 'all'} onClick={() => setOutageView('all')}>ALL ({outages.length})</button>
               </div>
               <ol className="gtm-list gtm-outages">
-                {listedOutages.length === 0 && <li className="gtm-empty">No {outageView === 'mobile' ? 'mobile network ' : ''}disruptions reported in the last 30 days.</li>}
+                {listedOutages.length === 0 && <li className="gtm-empty">No {outageView === 'mobile' ? 'mobile network ' : ''}disruptions reported{country ? ` in ${country.name}` : ''} in the last 30 days.</li>}
                 {listedOutages.slice(0, 12).map((o) => (
                   <li key={o.id} className={`${o.ongoing ? 'is-ongoing' : ''} ${o.country ? 'is-link' : ''}`}
                     onClick={(ev) => { if (o.country && !ev.target.closest('a')) flyTo(o.country); }}>

@@ -29,6 +29,12 @@ export const ARC_COLORS = {
   ddos: ['rgba(235, 60, 220, 0.2)', 'rgba(250, 90, 235, 0.95)'] // magenta, so it never reads as the blue globe
 };
 const OUTAGE_COLOR = { mobile: '#3dff9a', other: '#ffd23f' };
+// Everything not involving the selected country fades to this, so its own attacks stand out.
+const FADED_ARC = ['rgba(110, 140, 190, 0.02)', 'rgba(110, 140, 190, 0.07)'];
+const FADED = 'rgba(110, 140, 190, 0.18)';
+// Each arc type also has its own dash pattern, so it can be told apart without colour.
+export const ARC_DASH = { ransomware: [0.35, 1.4], web: [0.9, 0.5], ddos: [0.06, 0.18] };
+const REDUCED_MOTION = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
 function arcTip(a) {
   if (a.type === 'web') return `<div class="globe-tip"><b>Web attacks (L7)</b><br/>${esc(a.fromName)} → ${esc(a.toName)}<br/>${a.share}% of all mitigated attack traffic · last 24h<br/><i>Cloudflare Radar</i></div>`;
@@ -60,7 +66,10 @@ function outageMarker(o, onPick) {
   el.className = `globe-outage ${o.mobile ? 'is-mobile' : ''} ${o.ongoing ? 'is-ongoing' : ''}`;
   el.style.setProperty('--c', o.mobile ? OUTAGE_COLOR.mobile : OUTAGE_COLOR.other);
   el.title = `${o.ongoing ? 'ONGOING' : 'Resolved'} ${o.mobile ? 'mobile network ' : ''}disruption — ${o.network || o.countryName || ''}\n${o.description || ''}`;
-  el.setAttribute('aria-label', el.title);
+  // The outage panel lists the same outages for keyboard and screen-reader users;
+  // markers on the far side of the globe would otherwise be invisible tab stops.
+  el.tabIndex = -1;
+  el.setAttribute('aria-hidden', 'true');
   el.addEventListener('click', (ev) => { ev.stopPropagation(); onPick?.(o); });
   return el;
 }
@@ -69,6 +78,25 @@ const shortName = (n) => n
   .replace(/^United States of America$/, 'United States')
   .replace(/^Dem\. Rep\. Congo$/, 'DR Congo')
   .replace(/^Bosnia and Herz\.$/, 'Bosnia & Herz.');
+
+/**
+ * Names of the states, provinces and cities where victims are: all of them for the
+ * selected country, otherwise the busiest places worldwide.
+ */
+function placeLabels(countries, selected) {
+  const all = [];
+  for (const c of countries) {
+    if (selected && c.code !== selected) continue;
+    for (const p of c.places || []) all.push({ ...p, code: c.code, country: c.name });
+  }
+  all.sort((a, b) => b.victims30d - a.victims30d);
+  return all.slice(0, selected ? 40 : 15).map((p) => ({
+    lat: p.lat, lng: p.lng, code: p.code, place: true, hot: false,
+    text: `${(p.city || p.region || p.label).toUpperCase()} · ${p.victims30d}`,
+    size: selected ? 0.62 : 0.5,
+    title: `${p.label}, ${p.country}`
+  }));
+}
 
 /** Labels for all countries; the most-hit countries get bigger, brighter labels. */
 function countryLabels(byCcn3, hotList) {
@@ -146,10 +174,10 @@ export default function ThreatGlobe({
       .hexPolygonAltitude(0.006)
       .hexPolygonsTransitionDuration(600)
       .arcStroke((a) => (a.type === 'ransomware' ? 0.45 : 0.35 + Math.min(0.9, (a.share || 0) / 12)))
-      .arcDashLength(0.35)
-      .arcDashGap(1.4)
+      .arcDashLength((a) => (ARC_DASH[a.type] || ARC_DASH.ransomware)[0])
+      .arcDashGap((a) => (ARC_DASH[a.type] || ARC_DASH.ransomware)[1])
       .arcDashInitialGap(() => Math.random() * 2)
-      .arcDashAnimateTime((a) => (a.type === 'ddos' ? 1600 : a.type === 'web' ? 2100 : 2600))
+      .arcDashAnimateTime((a) => (REDUCED_MOTION ? 0 : a.type === 'ddos' ? 1600 : a.type === 'web' ? 2100 : 2600))
       .arcAltitudeAutoScale(0.45)
       .arcsTransitionDuration(0)
       .ringColor(() => (t) => `rgba(255, 70, 90, ${1 - t})`)
@@ -176,7 +204,7 @@ export default function ThreatGlobe({
     material.shininess = 8;
 
     const controls = globe.controls();
-    controls.autoRotate = true;
+    controls.autoRotate = !REDUCED_MOTION;
     controls.autoRotateSpeed = -0.3; // negative: the surface moves left to right
     controls.enableDamping = true;
     controls.minDistance = 130;
@@ -199,6 +227,8 @@ export default function ThreatGlobe({
     const renderer = globe.renderer();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     const canvas = renderer.domElement;
+    // The globe region carries the description; the raw canvas is just pixels.
+    canvas.setAttribute('aria-hidden', 'true');
     const onLost = (e) => { e.preventDefault(); onLostRef.current?.(); };
     canvas.addEventListener('webglcontextlost', onLost);
     // Stop drawing while the tab is hidden.
@@ -234,6 +264,7 @@ export default function ThreatGlobe({
       .hexPolygonColor((f) => {
         const c = byCcn3.get(f.id);
         if (selected && c && c.code === selected) return '#ffe066';
+        if (selected) return 'rgba(60, 120, 230, 0.12)';
         if (highlight) return c && highlight.has(c.code) ? '#ff3b4e' : 'rgba(70, 140, 255, 0.16)';
         return heat(c?.victims30d, maxVictims);
       })
@@ -260,24 +291,31 @@ export default function ThreatGlobe({
     const maxSpike = spikes.reduce((m, p) => Math.max(m, p.victims), 1);
     globe
       .pointsData(!layers.spikes ? [] : spikes.map((p) => ({ ...p, alt: 0.01 + 0.18 * (Math.log1p(p.victims) / Math.log1p(maxSpike)) })))
-      .pointColor((p) => (p.located ? '#ff3b4e' : '#ff8a5c'))
+      .pointColor((p) => (selected && p.code !== selected ? FADED : p.located ? '#ff3b4e' : '#ff8a5c'))
       .pointRadius((p) => (p.located ? 0.28 : 0.36))
       .pointLabel((p) => `<div class="globe-tip"><b>${esc(p.title)}</b><br/>${p.victims} ransomware victim${p.victims === 1 ? '' : 's'} (30d)${p.located ? '' : '<br/><i>The feed gives only the country</i>'}</div>`)
       .onPointClick((c) => onSelectRef.current?.(c.code))
       // Every country is named; the most-hit ones larger and brighter.
-      .labelsData(layers.labels ? countryLabels(byCcn3, hot.slice(0, 12)) : [])
+      .labelsData(layers.labels ? [...countryLabels(byCcn3, hot.slice(0, 12)), ...placeLabels(hot, selected)] : [])
       .labelLat((l) => l.lat)
       .labelLng((l) => l.lng)
       .labelText((l) => l.text)
       .labelSize((l) => l.size)
-      .labelDotRadius((l) => (l.hot ? 0.45 : 0.12))
-      .labelColor((l) => (l.hot ? 'rgba(240, 248, 255, 0.95)' : 'rgba(170, 205, 255, 0.62)'))
+      .labelDotRadius((l) => (l.hot ? 0.45 : l.place ? 0.2 : 0.12))
+      .labelLabel((l) => (l.place ? `<div class="globe-tip"><b>${esc(l.title)}</b><br/>${esc(l.text.split(' · ')[1])} ransomware victims (30d)</div>` : ''))
+      .labelColor((l) => (l.place ? '#ffd27a' : selected && l.code !== selected ? 'rgba(150, 180, 230, 0.22)'
+        : l.hot || l.code === selected ? 'rgba(240, 248, 255, 0.95)' : 'rgba(170, 205, 255, 0.62)'))
       .onLabelClick((l) => l.code && onSelectRef.current?.(l.code))
       // Only real attacks are drawn: every arc comes from a feed record, none are decorative.
       .arcsData(arcs.filter((a) => ARC_COLORS[a.type || 'ransomware'] && layers[a.type || 'ransomware'] !== false))
-      .arcColor((a) => ARC_COLORS[a.type] || ARC_COLORS.ransomware)
+      // With a country selected, only arcs to or from it keep their colour.
+      .arcColor((a) => (selected && a.from !== selected && a.to !== selected ? FADED_ARC : ARC_COLORS[a.type] || ARC_COLORS.ransomware))
+      .arcStroke((a) => {
+        const base = a.type === 'ransomware' ? 0.45 : 0.35 + Math.min(0.9, (a.share || 0) / 12);
+        return selected && (a.from === selected || a.to === selected) ? base * 1.8 : base;
+      })
       .arcLabel(arcTip);
-  }, [countries, byCcn3, arcs, maxVictims, highlight, layers]);
+  }, [countries, byCcn3, arcs, maxVictims, highlight, layers, selected]);
 
   // Outage markers (mobile networks in green, others in amber). Rebuilt only when the list changes.
   const outageSig = outages.map((o) => `${o.id}:${o.ongoing}`).join('|');
@@ -289,9 +327,13 @@ export default function ThreatGlobe({
       .htmlElementsData(shown)
       .htmlLat((o) => o.lat)
       .htmlLng((o) => o.lng)
-      .htmlElement((o) => outageMarker(o, (x) => onOutageRef.current?.(x)));
+      .htmlElement((o) => {
+        const el = outageMarker(o, (x) => onOutageRef.current?.(x));
+        if (selected && o.country !== selected) el.classList.add('is-faded');
+        return el;
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [outageSig, layers.outages]);
+  }, [outageSig, layers.outages, selected]);
 
   // Slow spin: on unless switched off or a country is being inspected.
   useEffect(() => {
@@ -314,7 +356,7 @@ export default function ThreatGlobe({
   }), []);
 
   useEffect(() => {
-    globeRef.current?.ringsData(pulses);
+    globeRef.current?.ringsData(REDUCED_MOTION ? [] : pulses);
   }, [pulses]);
 
   // Fly to a selected country, or to the exact place picked (a state or city).

@@ -15,7 +15,7 @@ const NOT_PLACES = new Set([
   'mobile', 'reading', 'independence', 'nice', 'split', 'bath', 'union', 'liberty', 'victory', 'progress',
   'commerce', 'enterprise', 'paradise', 'opportunity', 'industry', 'temple', 'surprise', 'university',
   'federal', 'national', 'capital', 'central', 'north', 'south', 'east', 'west', 'northern', 'southern',
-  'eastern', 'western', 'upper', 'lower', 'city', 'santa', 'san', 'saint', 'georgia', 'jersey', 'man'
+  'eastern', 'western', 'upper', 'lower', 'city', 'santa', 'san', 'saint', 'jersey', 'man'
 ]);
 const GENERIC = /^(?:(?:north|south|east|west|central|northern|southern|eastern|western|north-east|north-west|south-east|south-west|northeast|northwest|southeast|southwest|upper|lower|middle|capital|federal|greater)\s*)+(?:region|province|district|department|governorate|state|territory|area|county|division|zone)?$/i;
 const SUFFIX = / (?:Region|Province|Governorate|County|Prefecture|Oblast|Krai|District|Department|State|Voivodeship|Municipality|Parish|Canton|Emirate)$/;
@@ -29,13 +29,15 @@ function countryIndex(cc) {
   const raw = DATA.countries[cc];
   let idx = null;
   if (raw) {
+    // A "region" named like the country itself (the data lists "United Kingdom" as one) says nothing about where.
+    const countryName = fold(new Intl.DisplayNames(['en'], { type: 'region' }).of(cc) || '').toLowerCase();
     const regions = new Map(); // folded alias -> region
     const byIso = new Map();
     for (const [name, lat, lng, iso] of raw.regions) {
       const r = { name, lat, lng, iso };
       byIso.set(iso, r);
       for (const alias of [name, name.replace(SUFFIX, '')]) {
-        if (usable(alias) && !regions.has(fold(alias))) regions.set(fold(alias), r);
+        if (usable(alias) && fold(alias).toLowerCase() !== countryName && !regions.has(fold(alias))) regions.set(fold(alias), r);
       }
     }
     const cities = new Map();
