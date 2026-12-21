@@ -10,6 +10,16 @@ export function createGlobalRouter({ globalThreats, osint }) {
     res.json(await globalThreats.snapshot());
   }));
 
+  // Refreshes any feed whose data has expired, then answers. A scheduler (e.g. Cloud
+  // Scheduler every few minutes) calls this so feeds stay current with no visitors;
+  // each feed's own refresh interval still applies, so extra calls fetch nothing.
+  router.get('/global/refresh', asyncRoute(async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!globalThreats.refreshExpired) return res.json({ refreshed: [] });
+    const { refreshed, sources } = await globalThreats.refreshExpired();
+    res.json({ refreshed, live: sources.filter((x) => x.ok).length, total: sources.length, at: new Date().toISOString() });
+  }));
+
   // OSINT Framework tool directory.
   router.get('/osint', asyncRoute(async (req, res) => {
     res.set('Cache-Control', 'public, max-age=3600');

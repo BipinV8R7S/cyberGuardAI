@@ -357,3 +357,59 @@ test('calls Cloudflare Radar with the bearer token only when one is set', async 
   assert.ok(!none.calls.some((c) => c.url.startsWith(radar)));
   assert.ok(!s2.sources.some((x) => x.id.startsWith('radar')));
 });
+
+test('refreshExpired fetches only feeds whose data has expired', async () => {
+  let clock = NOW;
+  const fetchFn = fakeFetch({ 'https://feodotracker.abuse.ch/': [], 'https://www.cisa.gov/': { vulnerabilities: [] } });
+  const g = createGlobalThreats({ fetchFn, now: () => clock, abuseKey: '', ransomwareKey: '', cloudflareToken: '' });
+  const first = await g.refreshExpired();
+  assert.ok(first.refreshed.includes('feodo') && first.refreshed.includes('kev'));
+  const calls = fetchFn.calls.length;
+  assert.deepEqual((await g.refreshExpired()).refreshed, [], 'nothing is due straight away');
+  assert.equal(fetchFn.calls.length, calls);
+  clock += 6 * 60 * 1000; // past feodo's 5-minute interval, before KEV's 6 hours
+  const later = await g.refreshExpired();
+  assert.ok(later.refreshed.includes('feodo') && !later.refreshed.includes('kev'));
+});
+
+test('GET /api/global/refresh reports what was refreshed', async () => {
+  const api = await startServer({
+    globalThreats: { snapshot: async () => buildSnapshot(FEEDS, NOW), refreshExpired: async () => ({ refreshed: ['feodo'], sources: [{ id: 'feodo', ok: true }] }) },
+    osint: { get: async () => ({}) }
+  });
+  try {
+    const r = await api.get('/api/global/refresh');
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.refreshed, ['feodo']);
+    assert.equal(r.body.live, 1);
+  } finally {
+    await api.close();
+  }
+});
+
+test('a failed feed is retried after a minute, not a full interval', async () => {
+  let clock = 0;
+  let fail = true;
+  const src = new CachedSource(async () => { if (fail) throw new Error('HTTP 429'); return 'ok'; }, { ttlMs: 15 * 60_000, now: () => clock });
+  await src.get();
+  assert.equal(src.status().error, 'HTTP 429');
+  clock = 30_000;
+  assert.equal(src.isFresh(), true, 'waits a little');
+  clock = 61_000;
+  fail = false;
+  assert.equal(src.isFresh(), false);
+  assert.equal(await src.get(), 'ok');
+  clock = 5 * 60_000;
+  assert.equal(src.isFresh(), true, 'a good copy keeps its full interval');
+});
+
+test('Cloudflare Radar requests go out one at a time', async () => {
+  let active = 0;
+  let peak = 0;
+  const fetchFn = async (url) => {
+    if (url.includes('cloudflare')) { active += 1; peak = Math.max(peak, active); await new Promise((r) => setTimeout(r, 5)); active -= 1; }
+    return { ok: true, status: 200, json: async () => ({ success: true, result: {} }) };
+  };
+  await createGlobalThreats({ fetchFn, now: () => NOW, abuseKey: '', ransomwareKey: '', cloudflareToken: 't' }).snapshot();
+  assert.equal(peak, 1);
+});

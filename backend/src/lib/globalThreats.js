@@ -158,7 +158,14 @@ export function createGlobalThreats({
   }
 
   if (cloudflareToken) {
-    const radar = async (path) => {
+    // Cloudflare rate-limits bursts, so Radar calls go out one at a time.
+    let radarQueue = Promise.resolve();
+    const radar = (path) => {
+      const call = radarQueue.then(() => radarCall(path));
+      radarQueue = call.catch(() => {});
+      return call;
+    };
+    const radarCall = async (path) => {
       const r = await get(`https://api.cloudflare.com/client/v4/radar/${path}`, { headers: { Authorization: `Bearer ${cloudflareToken}` } });
       if (r?.success === false) throw new Error(r.errors?.[0]?.message || 'Cloudflare Radar refused the request');
       return r?.result || {};
@@ -186,12 +193,32 @@ export function createGlobalThreats({
     snapshot().catch((err) => console.error('[global] warm-up failed:', err.message));
   }
 
+  /**
+   * Re-fetches every feed whose copy has expired and waits for them, so the data
+   * stays current with no one on the page. Respects each feed's refresh interval,
+   * so calling it often costs nothing extra. Never throws.
+   */
+  async function refreshExpired() {
+    const due = Object.entries(sources).filter(([, src]) => !src.isFresh());
+    await Promise.all(due.map(([, src]) => src.refresh()));
+    return { refreshed: due.map(([id]) => id), sources: Object.keys(sources).map((id) => ({ id, ...sources[id].status() })) };
+  }
+
+  /** Checks the feeds on a timer (default every minute). Returns a function that stops it. */
+  function startAutoRefresh(intervalMs = 60_000) {
+    const timer = setInterval(() => {
+      refreshExpired().catch((err) => console.error('[global] auto-refresh failed:', err.message));
+    }, intervalMs);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }
+
   /** Raw, cached data of one feed (e.g. "breaches", "feodo"), or null if it is unavailable. */
   async function raw(id) {
     try { return sources[id] ? await sources[id].get() : null; } catch { return null; }
   }
 
-  return { snapshot, warm, raw };
+  return { snapshot, warm, raw, refreshExpired, startAutoRefresh };
 }
 
 /** Pure: turns raw feed data into the page model. Exported for tests. */

@@ -8,6 +8,7 @@ import './global.css';
 
 const REFRESH_MS = 30_000;
 const NEW_FOR_MS = 5 * 60_000;
+const VERSION_CHECK_MS = 5 * 60_000;
 
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const full = new Intl.NumberFormat('en-US');
@@ -147,8 +148,32 @@ export default function GlobalThreatMap() {
     load();
     const poll = setInterval(load, REFRESH_MS);
     const tick = setInterval(() => setNow(Date.now()), 1000);
-    return () => { clearInterval(poll); clearInterval(tick); };
+    // Browsers slow timers in background tabs; catch up the moment the tab is shown again.
+    const onVisible = () => { if (!document.hidden) { load(); setNow(Date.now()); } };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', load);
+    return () => {
+      clearInterval(poll); clearInterval(tick);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', load);
+    };
   }, [load]);
+
+  // When a new version of the site is deployed, reload this page so a wall display
+  // left open picks it up without anyone touching it.
+  useEffect(() => {
+    const current = document.querySelector('script[type="module"][src*="/assets/"]')?.getAttribute('src');
+    if (!current) return undefined;
+    const check = async () => {
+      try {
+        const html = await (await fetch('/', { cache: 'no-store' })).text();
+        const latest = html.match(/<script[^>]+type="module"[^>]+src="([^"]+)"/)?.[1];
+        if (latest && latest !== current) window.location.reload();
+      } catch { /* offline: try again later */ }
+    };
+    const timer = setInterval(check, VERSION_CHECK_MS);
+    return () => clearInterval(timer);
+  }, []);
 
   // Keep a steady pulse on the five most-hit countries, plus bursts for new events.
   const ambientPulses = useMemo(() => (snap?.countries || []).slice(0, 5).map((c) => ({ lat: c.lat, lng: c.lng, id: `hot-${c.code}` })), [snap]);
@@ -186,7 +211,22 @@ export default function GlobalThreatMap() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus, snap, pool]);
   // A group focus shows only that group's ransomware arcs; the Radar attack arcs have no group.
-  const shownArcs = useMemo(() => (snap?.arcs || []).filter((a) => focus?.kind !== 'group' || a.group === focus.value), [snap, focus]);
+  // Reuse the same arc objects across refreshes so arcs that are still current keep
+  // animating smoothly instead of restarting every 30 seconds.
+  const arcCache = useRef(new Map());
+  const stableArcs = useMemo(() => {
+    const next = new Map();
+    for (const a of snap?.arcs || []) {
+      const key = `${a.type}|${a.group || ''}|${a.from}|${a.to}`;
+      const prev = arcCache.current.get(key);
+      next.set(key, prev && prev.share === a.share ? prev : a);
+    }
+    arcCache.current = next;
+    return [...next.values()];
+  }, [snap]);
+  const shownArcs = useMemo(() => stableArcs.filter((a) => focus?.kind !== 'group' || a.group === focus.value), [stableArcs, focus]);
+  // Arc types with at least one current attack; types with none get no legend entry or toggle.
+  const arcTypes = useMemo(() => new Set(stableArcs.map((a) => a.type || 'ransomware')), [stableArcs]);
   const outages = snap?.outages || [];
   const listedOutages = outageView === 'mobile' ? outages.filter((o) => o.mobile) : outages;
 
@@ -284,7 +324,7 @@ export default function GlobalThreatMap() {
               <h4 className="gtm-subhead"><i className="lg-arc web" /> Web attacks (Layer 7) · share of mitigated traffic</h4>
               <PairList pairs={snap.attackPairs.web} tone="orange" />
               <h4 className="gtm-subhead"><i className="lg-arc ddos" /> DDoS (Layer 3) · share of attack traffic</h4>
-              <PairList pairs={snap.attackPairs.ddos} tone="violet" />
+              <PairList pairs={snap.attackPairs.ddos} tone="magenta" />
               <p className="gtm-footnote">Origin is where attack traffic came from, which is often hijacked machines, not the attacker's home.</p>
             </HudPanel>
           )}
@@ -311,13 +351,12 @@ export default function GlobalThreatMap() {
             <div className="gtm-legend">
               <span><i className="lg-mesh" /> No claims</span>
               <span><i className="lg-hot" /> Ransomware victims (30d)</span>
-              <span><i className="lg-arc" /> Ransomware campaign</span>
-              {snap?.radarConfigured && <>
-                <span><i className="lg-arc web" /> Web attack (L7)</span>
-                <span><i className="lg-arc ddos" /> DDoS (L3)</span>
-                <span><i className="lg-outage mobile" /> Mobile outage</span>
-                <span><i className="lg-outage" /> Internet outage</span>
-              </>}
+              {arcTypes.has('ransomware') && <span><i className="lg-arc" /> Ransomware campaign</span>}
+              {arcTypes.has('web') && <span><i className="lg-arc web" /> Web attack (L7)</span>}
+              {arcTypes.has('ddos') && <span><i className="lg-arc ddos" /> DDoS (L3)</span>}
+              {arcTypes.size === 0 && <span>No attack routes reported right now</span>}
+              {outages.some((o) => o.mobile) && <span><i className="lg-outage mobile" /> Mobile outage</span>}
+              {outages.some((o) => !o.mobile) && <span><i className="lg-outage" /> Internet outage</span>}
               <span><i className="lg-ring" /> New event</span>
             </div>
             {glResets >= 3 && (
@@ -336,7 +375,7 @@ export default function GlobalThreatMap() {
               <button type="button" onClick={() => globeCtl.current?.zoom(1.33)} title="Zoom out">－</button>
               <button type="button" onClick={() => { setSelected(null); globeCtl.current?.reset(); }} title="Reset view">RESET</button>
               <span className="gtm-toolbar-sep" />
-              {LAYERS.filter(([k]) => snap?.radarConfigured || !['web', 'ddos', 'outages'].includes(k)).map(([k, l, tip]) => (
+              {LAYERS.filter(([k]) => (['ransomware', 'web', 'ddos'].includes(k) ? arcTypes.has(k) : k !== 'outages' || outages.length > 0)).map(([k, l, tip]) => (
                 <button key={k} type="button" className={`${layers[k] ? 'active' : ''} layer-${k}`} title={`Show or hide: ${tip}`} aria-pressed={layers[k]} onClick={() => toggleLayer(k)}>{l}</button>
               ))}
             </div>

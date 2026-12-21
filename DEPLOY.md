@@ -122,3 +122,13 @@ docker run -p 8080:8080 cyberguardai
   1 GiB is a comfortable floor.
 - The container pre-trains the fraud models at build time, so the first
   request is fast.
+
+## Keeping threat feeds fresh with no visitors
+
+The server re-fetches each expired feed every minute (`GLOBAL_REFRESH_MS`). Cloud Run gives an
+idle instance almost no CPU between requests, so also have Cloud Scheduler call
+`/api/global/refresh` every 2 minutes. It refreshes only feeds whose interval has passed.
+
+```bash
+gcloud scheduler jobs create http cyberguardai-feed-refresh --location=europe-west1 --schedule="*/2 * * * *" --uri=https://cyberguardai-261968358172.europe-west1.run.app/api/global/refresh --http-method=GET
+```

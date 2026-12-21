@@ -489,16 +489,16 @@ button.gtm-stat { font: inherit; color: inherit; text-align: left; border-top: 0
 /* ---------- Attack-type arcs and outages ---------- */
 
 .lg-arc.web { background: linear-gradient(90deg, transparent, #ffaa32); }
-.lg-arc.ddos { background: linear-gradient(90deg, transparent, #be78ff); }
+.lg-arc.ddos { background: linear-gradient(90deg, transparent, #fa5aeb); }
 .gtm-subhead .lg-arc { display: inline-block; width: 14px; margin-right: 4px; vertical-align: 2px; }
 .lg-outage { background: #ffd23f; transform: rotate(45deg) scale(0.8); box-shadow: 0 0 6px #ffd23f; }
 .lg-outage.mobile { background: #3dff9a; box-shadow: 0 0 6px #3dff9a; }
 .gtm-pairs.tone-orange .gtm-bar-track i { background: linear-gradient(90deg, #ff8a3a, #ffc04a); box-shadow: 0 0 6px rgba(255, 160, 50, 0.6); }
-.gtm-pairs.tone-violet .gtm-bar-track i { background: linear-gradient(90deg, #8a5cff, #c79cff); box-shadow: 0 0 6px rgba(170, 110, 255, 0.6); }
+.gtm-pairs.tone-magenta .gtm-bar-track i { background: linear-gradient(90deg, #d23cc8, #fa7aee); box-shadow: 0 0 6px rgba(250, 90, 235, 0.6); }
 .gtm-pairs + .gtm-subhead { margin-top: 10px; }
 .gtm-toolbar button.layer-ransomware.active { background: #ff5a6c; border-color: #ff5a6c; }
 .gtm-toolbar button.layer-web.active { background: #ffaa32; border-color: #ffaa32; }
-.gtm-toolbar button.layer-ddos.active { background: #b98aff; border-color: #b98aff; }
+.gtm-toolbar button.layer-ddos.active { background: #fa5aeb; border-color: #fa5aeb; }
 .gtm-toolbar button.layer-outages.active { background: #3dff9a; border-color: #3dff9a; }
 
 .globe-outage {
