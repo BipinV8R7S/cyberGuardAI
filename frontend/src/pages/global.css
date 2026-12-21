@@ -296,7 +296,7 @@ body[data-theme='command'] .page-tab.active { background: #6cc6ff; color: #03122
 }
 .gtm-country { display: grid; gap: 12px; }
 .gtm-country-lists { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.gtm-country-lists h4 { margin: 0 0 4px; font-family: var(--font-mono); font-size: 0.72rem; letter-spacing: 0.1em; color: var(--text-dim); text-transform: uppercase; }
+.gtm-country-lists h3 { margin: 0 0 4px; font-family: var(--font-mono); font-size: 0.72rem; letter-spacing: 0.1em; color: var(--text-dim); text-transform: uppercase; }
 .gtm-country-lists p { margin: 0; font-size: 0.9rem; }
 
 /* ---------- OSINT toolkit ---------- */
@@ -424,10 +424,12 @@ button.gtm-stat { font: inherit; color: inherit; text-align: left; border-top: 0
 .gtm-page .gtm-stat { background: rgba(60, 150, 255, 0.1); }
 .gtm-stat.is-link:hover { background: rgba(80, 170, 255, 0.22); }
 .gtm-stat.is-link.active { background: rgba(90, 180, 255, 0.3); box-shadow: inset 0 0 0 1px rgba(140, 210, 255, 0.7); }
-.gtm-bars.pickable > li { cursor: pointer; padding: 3px 5px; margin: 0 -5px; border-radius: 2px; }
-.gtm-bars.pickable > li:hover { background: rgba(80, 170, 255, 0.14); }
-.gtm-bars.pickable > li.active { background: rgba(255, 70, 90, 0.16); box-shadow: inset 2px 0 0 #ff4a5c; }
-.gtm-bars.pickable > li:focus-visible { outline: 1px solid var(--aqua); }
+.gtm-bar-btn { display: block; width: calc(100% + 10px); margin: 0 -5px; padding: 3px 5px; border: 0; border-radius: 2px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.gtm-bar-btn > span { display: block; }
+.gtm-bar-btn .gtm-bar-row { display: flex; }
+.gtm-bar-btn:hover { background: rgba(80, 170, 255, 0.14); }
+.gtm-bars.pickable > li.active .gtm-bar-btn { background: rgba(255, 70, 90, 0.16); box-shadow: inset 2px 0 0 #ff4a5c; }
+.gtm-bar-btn:focus-visible { outline: 2px solid var(--aqua); outline-offset: 1px; }
 .gtm-page .gtm-event { background: rgba(60, 150, 255, 0.07); }
 .gtm-event.is-link { cursor: pointer; }
 .gtm-event.is-link:hover { background: rgba(80, 170, 255, 0.16); }
@@ -463,7 +465,7 @@ button.gtm-stat { font: inherit; color: inherit; text-align: left; border-top: 0
 .gtm-toolbar-sep { width: 1px; background: rgba(110, 190, 255, 0.35); margin: 0 2px; }
 .gtm-focus {
   position: absolute;
-  top: 14px;
+  top: 92px;
   left: 44px;
   z-index: 3;
   padding: 4px 6px 4px 12px;
@@ -529,3 +531,15 @@ button.gtm-stat { font: inherit; color: inherit; text-align: left; border-top: 0
 .gtm-places li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .gtm-places .gtm-where.active { color: #ffe066; border-color: #ffe066; }
 .gtm-places-note { margin: 6px 0 0; font-size: 0.78rem; }
+
+/* ---------- Accessibility ---------- */
+
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.gtm-where { min-height: 24px; }
+.gtm-select-hint label { color: var(--text-dim); }
+.gtm-country-pick { margin-top: 4px; padding: 4px 8px; min-height: 28px; font-family: var(--font-mono); font-size: 0.8rem; color: #e4f2ff; background: rgba(3, 14, 36, 0.92); border: 1px solid rgba(108, 198, 255, 0.5); }
+.gtm-country-pick:focus-visible, .gtm-toolbar button:focus-visible, .gtm-filters button:focus-visible, .gtm-where:focus-visible { outline: 2px solid #ffe066; outline-offset: 2px; }
+.lg-arc.ddos { background: repeating-linear-gradient(90deg, #fa5aeb 0 2px, transparent 2px 4px) !important; }
+.lg-arc.web { background: repeating-linear-gradient(90deg, #ffaa32 0 6px, transparent 6px 8px) !important; }
+@media (prefers-reduced-motion: reduce) { .blink, .pulse-dot { animation: none !important; } }
+.globe-outage.is-faded { opacity: 0.12; animation: none; box-shadow: none; }
