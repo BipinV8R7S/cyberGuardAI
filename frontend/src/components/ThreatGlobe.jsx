@@ -14,7 +14,7 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => `&#${ch.charCodeA
 export const ARC_COLORS = {
   ransomware: ['rgba(255, 60, 80, 0.15)', 'rgba(255, 70, 90, 0.95)'],
   web: ['rgba(255, 150, 40, 0.15)', 'rgba(255, 170, 50, 0.95)'],
-  ddos: ['rgba(165, 90, 255, 0.15)', 'rgba(190, 120, 255, 0.95)']
+  ddos: ['rgba(235, 60, 220, 0.2)', 'rgba(250, 90, 235, 0.95)'] // magenta, so it never reads as the blue globe
 };
 const OUTAGE_COLOR = { mobile: '#3dff9a', other: '#ffd23f' };
 
@@ -217,7 +217,8 @@ export default function ThreatGlobe({
       .labelLng((c) => c.lng)
       .labelText((c) => c.name.toUpperCase())
       .onLabelClick((c) => onSelectRef.current?.(c.code))
-      .arcsData(arcs.filter((a) => layers[a.type || 'ransomware'] !== false))
+      // Only real attacks are drawn: every arc comes from a feed record, none are decorative.
+      .arcsData(arcs.filter((a) => ARC_COLORS[a.type || 'ransomware'] && layers[a.type || 'ransomware'] !== false))
       .arcColor((a) => ARC_COLORS[a.type] || ARC_COLORS.ransomware)
       .arcLabel(arcTip);
   }, [countries, arcs, maxVictims, highlight, layers]);

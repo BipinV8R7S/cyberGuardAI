@@ -53,6 +53,8 @@ if (await seedDemoUser(store, demoPassword)) {
 // Live threat feeds: start loading now so the Global Threat Map opens with data.
 const globalThreats = createGlobalThreats();
 globalThreats.warm();
+// Keep the feeds current even when no one has the page open.
+const stopAutoRefresh = globalThreats.startAutoRefresh(Number(process.env.GLOBAL_REFRESH_MS) || 60_000);
 
 const app = createApp({
   store,
@@ -82,6 +84,7 @@ const server = app.listen(port, host, () => {
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.once(signal, () => {
     fraudWorker.stop();
+    stopAutoRefresh();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
   });

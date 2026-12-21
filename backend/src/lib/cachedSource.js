@@ -8,9 +8,10 @@
  *   and the error is recorded, so one flaky feed never blanks the page.
  */
 export class CachedSource {
-  constructor(loader, { ttlMs, now = () => Date.now() }) {
+  constructor(loader, { ttlMs, retryMs = 60_000, now = () => Date.now() }) {
     this.loader = loader;
     this.ttlMs = ttlMs;
+    this.retryMs = retryMs;
     this.now = now;
     this.data = undefined;
     this.fetchedAt = null; // last successful load
@@ -20,7 +21,10 @@ export class CachedSource {
   }
 
   isFresh() {
-    return this.attemptedAt !== null && this.now() - this.attemptedAt < this.ttlMs;
+    if (this.attemptedAt === null) return false;
+    // After a failed attempt, try again sooner (at most a minute) instead of waiting a full interval.
+    const wait = this.error !== null ? Math.min(this.ttlMs, this.retryMs) : this.ttlMs;
+    return this.now() - this.attemptedAt < wait;
   }
 
   async get() {
