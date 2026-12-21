@@ -522,3 +522,10 @@ button.gtm-stat { font: inherit; color: inherit; text-align: left; border-top: 0
 .gtm-outages li.is-link { cursor: pointer; }
 .gtm-outages li.is-link:hover { background: rgba(61, 255, 154, 0.05); }
 .gtm-outages li.is-ongoing { border-left: 2px solid #3dff9a; padding-left: 8px; }
+
+/* ---------- Places inside a country ---------- */
+
+.gtm-places { list-style: none; margin: 4px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 4px 12px; }
+.gtm-places li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.gtm-places .gtm-where.active { color: #ffe066; border-color: #ffe066; }
+.gtm-places-note { margin: 6px 0 0; font-size: 0.78rem; }

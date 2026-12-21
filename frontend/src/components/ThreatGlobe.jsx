@@ -21,7 +21,25 @@ const OUTAGE_COLOR = { mobile: '#3dff9a', other: '#ffd23f' };
 function arcTip(a) {
   if (a.type === 'web') return `<div class="globe-tip"><b>Web attacks (L7)</b><br/>${esc(a.fromName)} → ${esc(a.toName)}<br/>${a.share}% of all mitigated attack traffic · last 24h<br/><i>Cloudflare Radar</i></div>`;
   if (a.type === 'ddos') return `<div class="globe-tip"><b>DDoS attacks (L3)</b><br/>${esc(a.fromName)} → ${esc(a.toName)}<br/>${a.share}% of network-layer attack traffic · last 24h<br/><i>Cloudflare Radar</i></div>`;
-  return `<div class="globe-tip"><b>Ransomware campaign</b><br/>Same group (${esc(a.group)}): ${esc(a.from)} → ${esc(a.to)}<br/><i>ransomware.live</i></div>`;
+  const end = (place, name, code) => esc(place ? `${place}, ${name || code}` : name || code);
+  return `<div class="globe-tip"><b>Ransomware campaign</b><br/>Same group (${esc(a.group)}): ${end(a.fromPlace, a.fromName, a.from)} → ${end(a.toPlace, a.toName, a.to)}<br/><i>ransomware.live</i></div>`;
+}
+
+/**
+ * Victim spikes placed where the victims are: one per state / province / city named in
+ * the feed, plus one at the country's centre for victims whose location wasn't disclosed.
+ */
+export function spikePoints(countries) {
+  const out = [];
+  for (const c of countries) {
+    if (!c.victims30d) continue;
+    for (const p of c.places || []) {
+      out.push({ code: c.code, lat: p.lat, lng: p.lng, victims: p.victims30d, title: `${p.label}, ${c.name}`, located: true });
+    }
+    const rest = c.places ? c.victimsUnplaced30d : c.victims30d;
+    if (rest > 0) out.push({ code: c.code, lat: c.lat, lng: c.lng, victims: rest, title: c.places?.length ? `${c.name} — location not disclosed` : c.name, located: false });
+  }
+  return out;
 }
 
 function outageMarker(o, onPick) {
@@ -62,7 +80,7 @@ function heat(victims, max) {
 const HOME_VIEW = { lat: 25, lng: -30, altitude: 1.9 };
 
 export default function ThreatGlobe({
-  countries, arcs, outages = [], pulses, selected, onSelect, onOutage,
+  countries, arcs, outages = [], pulses, selected, onSelect, onOutage, focus = null,
   highlight = null, layers = { ransomware: true, web: true, ddos: true, outages: true, spikes: true, labels: true }, spin = true, speed = 0.3, controlRef, onContextLost
 }) {
   const mountRef = useRef(null);
@@ -193,8 +211,9 @@ export default function ThreatGlobe({
       .hexPolygonLabel((f) => {
         const c = byCcn3.get(f.id);
         const name = esc(c?.name || f.properties.name);
+        const where = (c?.places || []).slice(0, 4).map((p) => `${esc(p.label)} (${p.victims30d})`).join(', ');
         return c
-          ? `<div class="globe-tip"><b>${name}</b><br/>${c.victims30d} ransomware victims (30d)<br/>${c.victims7d} in the last 7 days${c.c2Online ? `<br/>${c.c2Online} botnet C2 online` : ''}</div>`
+          ? `<div class="globe-tip"><b>${name}</b><br/>${c.victims30d} ransomware victims (30d)<br/>${c.victims7d} in the last 7 days${where ? `<br/>Where: ${where}` : ''}${c.c2Online ? `<br/>${c.c2Online} botnet C2 online` : ''}</div>`
           : `<div class="globe-tip"><b>${name}</b><br/>No claims in the last 30 days</div>`;
       })
       .onHexPolygonClick((f) => {
@@ -208,9 +227,13 @@ export default function ThreatGlobe({
     const globe = globeRef.current;
     if (!globe) return;
     const hot = countries.filter((c) => c.victims30d > 0 && (!highlight || highlight.has(c.code)));
+    const spikes = spikePoints(hot);
+    const maxSpike = spikes.reduce((m, p) => Math.max(m, p.victims), 1);
     globe
-      .pointsData(!layers.spikes ? [] : hot.map((c) => ({ ...c, alt: 0.01 + 0.18 * (Math.log1p(c.victims30d) / Math.log1p(Math.max(maxVictims, 1))) })))
-      .pointLabel((c) => `<div class="globe-tip"><b>${esc(c.name)}</b><br/>${c.victims30d} victims (30d)</div>`)
+      .pointsData(!layers.spikes ? [] : spikes.map((p) => ({ ...p, alt: 0.01 + 0.18 * (Math.log1p(p.victims) / Math.log1p(maxSpike)) })))
+      .pointColor((p) => (p.located ? '#ff3b4e' : '#ff8a5c'))
+      .pointRadius((p) => (p.located ? 0.28 : 0.36))
+      .pointLabel((p) => `<div class="globe-tip"><b>${esc(p.title)}</b><br/>${p.victims} ransomware victim${p.victims === 1 ? '' : 's'} (30d)${p.located ? '' : '<br/><i>The feed gives only the country</i>'}</div>`)
       .onPointClick((c) => onSelectRef.current?.(c.code))
       .labelsData(layers.labels ? hot.slice(0, 12) : [])
       .labelLat((c) => c.lat)
@@ -261,11 +284,19 @@ export default function ThreatGlobe({
     globeRef.current?.ringsData(pulses);
   }, [pulses]);
 
-  // Fly to a selected country.
+  // Fly to a selected country, or to the exact place picked (a state or city).
+  // Only when the selection changes, not on every data refresh.
+  const countriesRef = useRef(countries);
+  countriesRef.current = countries;
   useEffect(() => {
-    const c = countries.find((x) => x.code === selected);
-    if (c && globeRef.current) globeRef.current.pointOfView({ lat: c.lat, lng: c.lng, altitude: 1.35 }, 1200);
-  }, [selected, countries]);
+    if (!globeRef.current) return;
+    if (focus && focus.country === selected) {
+      globeRef.current.pointOfView({ lat: focus.lat, lng: focus.lng, altitude: 0.75 }, 1200);
+      return;
+    }
+    const c = countriesRef.current.find((x) => x.code === selected);
+    if (c) globeRef.current.pointOfView({ lat: c.lat, lng: c.lng, altitude: 1.35 }, 1200);
+  }, [selected, focus]);
 
   return <div ref={mountRef} className="threat-globe" />;
 }

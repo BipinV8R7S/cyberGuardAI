@@ -1,5 +1,6 @@
 import countries from 'world-countries';
 import { CachedSource, fetchJson } from './cachedSource.js';
+import { findPlace } from './places.js';
 
 /**
  * Live global threat picture built only from public threat-intelligence feeds.
@@ -227,7 +228,7 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
   const byCountry = new Map();
   const countryEntry = (c) => {
     if (!byCountry.has(c.code)) {
-      byCountry.set(c.code, { ...c, victims24h: 0, victims7d: 0, victims30d: 0, attacks30d: 0, c2Online: 0, outagesActive: 0, groups: new Set(), sectors: new Map() });
+      byCountry.set(c.code, { ...c, victims24h: 0, victims7d: 0, victims30d: 0, attacks30d: 0, c2Online: 0, outagesActive: 0, groups: new Set(), sectors: new Map(), places: new Map(), unplaced: 0 });
     }
     return byCountry.get(c.code);
   };
@@ -242,9 +243,13 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
       domain: clean(v.domain),
       url: clean(v.url),
       time: parseTime(v.discovered) ?? parseTime(v.attackdate),
-      country: lookupCountry(v.country)
+      country: lookupCountry(v.country),
+      description: typeof v.description === 'string' ? v.description : null
     }))
-    .filter((v) => within(v.time, 30 * DAY));
+    .filter((v) => within(v.time, 30 * DAY))
+    // Where inside the country, when the published description names a state, province or city.
+    .map(({ description, ...v }) => ({ ...v, place: v.country ? findPlace(v.country.code, description, v.victim) : null }));
+  const placeOut = (p) => (p ? { label: p.label, region: p.region, city: p.city, lat: p.lat, lng: p.lng } : null);
 
   const groups = new Map();
   const sectors = new Map();
@@ -264,12 +269,20 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
       if (within(v.time, DAY)) c.victims24h += 1;
       c.groups.add(v.group);
       if (v.sector) c.sectors.set(v.sector, (c.sectors.get(v.sector) || 0) + 1);
+      if (v.place) {
+        const p = c.places.get(v.place.label) || { ...placeOut(v.place), victims30d: 0, victims7d: 0 };
+        p.victims30d += 1;
+        if (within(v.time, 7 * DAY)) p.victims7d += 1;
+        c.places.set(v.place.label, p);
+      } else {
+        c.unplaced += 1;
+      }
     }
     if (within(v.time, 3 * DAY)) {
       events.push({
         id: `rw:${v.group}:${v.victim}`, type: 'ransomware', time: iso(v.time),
         title: v.victim, detail: `Claimed by ${v.group}${v.sector ? ` · ${v.sector}` : ''}`,
-        country: v.country?.code || null, url: v.url, group: v.group, sector: v.sector || null
+        country: v.country?.code || null, place: placeOut(v.place), url: v.url, group: v.group, sector: v.sector || null
       });
     }
   }
@@ -291,7 +304,15 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
       const key = `${group}|${a.code}|${b.code}`;
       if (a.code === b.code || seenArc.has(key)) continue;
       seenArc.add(key);
-      arcs.push({ type: 'ransomware', group, from: a.code, to: b.code, startLat: a.lat, startLng: a.lng, endLat: b.lat, endLng: b.lng, time: iso(list[i].time) });
+      // Arc ends sit on the victims' own state / city when it is known.
+      const pa = list[i - 1].place || a;
+      const pb = list[i].place || b;
+      arcs.push({
+        type: 'ransomware', group, from: a.code, to: b.code,
+        fromPlace: list[i - 1].place?.label || null, toPlace: list[i].place?.label || null,
+        fromName: a.name, toName: b.name,
+        startLat: pa.lat, startLng: pa.lng, endLat: pb.lat, endLng: pb.lng, time: iso(list[i].time)
+      });
     }
   }
   arcs.sort((a, b) => Date.parse(b.time) - Date.parse(a.time));
@@ -378,14 +399,16 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
       url: clean(a.url) || clean(a.link),
       claimedBy: clean(a.claim_gang),
       time: parseTime(a.added) ?? parseTime(a.date),
-      country: lookupCountry(a.country)
+      country: lookupCountry(a.country),
+      summary: clean(a.summary) || clean(a.description)
     }))
-    .filter((a) => within(a.time, 30 * DAY));
+    .filter((a) => within(a.time, 30 * DAY))
+    .map(({ summary, ...a }) => ({ ...a, place: a.country ? findPlace(a.country.code, a.headline, summary, a.victim) : null }));
   for (const a of attacks) {
     if (a.country) countryEntry(a.country).attacks30d += 1;
     events.push({
       id: `attack:${a.victim}:${a.time}`, type: 'attack', time: iso(a.time), title: a.victim,
-      detail: a.headline || 'Cyberattack reported in the press', country: a.country?.code || null, url: a.url,
+      detail: a.headline || 'Cyberattack reported in the press', country: a.country?.code || null, place: placeOut(a.place), url: a.url,
       claimedBy: a.claimedBy
     });
   }
@@ -478,6 +501,9 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
       code: c.code, ccn3: c.ccn3, name: c.name, lat: c.lat, lng: c.lng,
       victims24h: c.victims24h, victims7d: c.victims7d, victims30d: c.victims30d,
       attacks30d: c.attacks30d, c2Online: c.c2Online, outagesActive: c.outagesActive,
+      // Victims located inside the country (state / province / city), and how many weren't.
+      places: [...c.places.values()].sort((a, b) => b.victims30d - a.victims30d).slice(0, 40),
+      victimsUnplaced30d: c.unplaced,
       groups: [...c.groups].slice(0, 8),
       topSectors: [...c.sectors.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, count]) => ({ name, count }))
     }))
@@ -497,6 +523,7 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
       activeGroups30d: groups.size,
       countriesHit30d: new Set(victims.filter((v) => v.country).map((v) => v.country.code)).size,
       victimsUnknownCountry30d: victims.filter((v) => !v.country).length,
+      victimsPlaced30d: victims.filter((v) => v.place).length,
       allTimeVictims: Number(totals.victims) || null,
       trackedGroups: Number(totals.groups) || null,
       pressAttacks30d: attacks.length,
@@ -533,7 +560,7 @@ export function buildSnapshot(data, nowMs, { sources = [], abuseKeyConfigured = 
       .map((v) => ({
         id: `rw:${v.group}:${v.victim}`, type: 'ransomware', time: iso(v.time), title: v.victim,
         detail: `Claimed by ${v.group}${v.sector ? ` · ${v.sector}` : ''}`,
-        country: v.country?.code || null, url: v.url, group: v.group, sector: v.sector || null
+        country: v.country?.code || null, place: placeOut(v.place), url: v.url, group: v.group, sector: v.sector || null
       })),
     ransomware: {
       topGroups: [...groups.values()]
